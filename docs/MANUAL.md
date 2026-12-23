@@ -152,15 +152,15 @@ modules and Slurm defaults. The script:
 3. builds the example programs: the Converse `ccstest` server, and
    Charm++'s `wave2d` as `wave2d-demo` (liveViz, `-tracemode
    utilization`, runs until stopped);
-4. builds `apps/pfield` in the repository checkout;
+4. builds `apps/pfield` and `apps/cfd2d` in the repository checkout;
 5. writes `env.sh` (modules, `CBUILD` set to the Charm++ build,
-   `LD_LIBRARY_PATH`), batch scripts `ccs.sbatch`, `wave2d.sbatch` and
-   `pfield.sbatch` (for `appspector.launch`; the shell writes its own),
-   and `site.ini`, the site file for the laptop shell.
+   `LD_LIBRARY_PATH`), batch scripts `ccs.sbatch`, `wave2d.sbatch`,
+   `pfield.sbatch` and `cfd2d.sbatch` (for `appspector.launch`; the shell
+   and GUI write their own), and `site.ini`, the site file for the laptop.
 
 Build logs go to `<work dir>/charm-build.log`, `libs-build.log`,
-`wave2d-build.log` and `pfield-build.log`. Running the script again skips
-the clone and the Charm++ build and rebuilds the rest.
+`wave2d-build.log`, `pfield-build.log` and `cfd2d-build.log`. Running the
+script again skips the clone and the Charm++ build and rebuilds the rest.
 
 The default work directory is `/work/hdd/<allocation>/<your user>/appspector`
 on Delta and `/anvil/projects/x-<allocation>/<your user>/software/appspector`
@@ -178,6 +178,7 @@ cluster's own (Anvil sets `$WORK` itself):
 | `APPSPECTOR_WORK` | work directory |
 | `APPSPECTOR_BRANCH` | Charm++ branch (default `recharm`) |
 | `APPSPECTOR_PARTITION`, `APPSPECTOR_ACCOUNT`, `APPSPECTOR_MEM` | Slurm partition, account, memory per job |
+| `APPSPECTOR_WALLTIME`, `APPSPECTOR_SPARE_CORES` | default Slurm walltime and spare cores per process |
 | `APPSPECTOR_PORT` | CCS port (default 1234) |
 | `APPSPECTOR_JOBS` | parallel make jobs (default 16) |
 | `APPSPECTOR_CHARM` | use an existing Charm++ build (next section) |
@@ -194,8 +195,9 @@ appspector> site fetch delta delta:<work dir>/site.ini      # once per cluster
 
 With `APPSPECTOR_CHARM` set to an existing Charm++ build directory, the
 script builds no Charm++. It copies the `ccstest` and `wave2d` example
-sources into `<work dir>/examples` and builds them and pfield there, in
-about a minute. The shared build must include liveViz.
+sources into `<work dir>/examples` and builds them, `pfield`, and `cfd2d`
+in about a minute (or ~15 seconds if examples are skipped/cached). The
+shared build must include liveViz.
 
 To prepare a class: run `cluster/setup.sh` once under your account, make
 the work directory group-readable (`chmod -R g+rX`), and give students the
@@ -204,6 +206,14 @@ on the cluster:
 
 ```
 APPSPECTOR_CHARM=<the shared build dir> bash cluster/setup.sh delta <allocation>
+```
+
+On their laptop, after fetching `site.ini` once (`site fetch delta ...`),
+students can launch any program from the pre-launch GUI or the shell:
+
+```
+python3 -m appspector --gui --site delta --program cfd2d
+python3 -m appspector --gui --site delta --program pfield
 ```
 
 Each student still needs an account on an allocation, the ssh control

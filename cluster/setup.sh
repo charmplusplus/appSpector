@@ -36,6 +36,9 @@ ACCOUNT=${APPSPECTOR_ACCOUNT:-$ACCOUNT_DEFAULT}
 JOBS=${APPSPECTOR_JOBS:-16}
 PORT=${APPSPECTOR_PORT:-1234}
 MEM=${APPSPECTOR_MEM-$MEM_DEFAULT}
+SPARE_CORES=${APPSPECTOR_SPARE_CORES:-${SPARE_CORES_DEFAULT:-0}}
+WALLTIME=${APPSPECTOR_WALLTIME:-${WALLTIME_DEFAULT:-00:10:00}}
+CHARM_EXTRA=${CHARM_EXTRA_FLAGS:+ $CHARM_EXTRA_FLAGS}
 step() { echo "== $(date +%H:%M:%S) $*"; }
 
 mkdir -p "$WORK"
@@ -125,6 +128,7 @@ sbatch_file pfield aspec-pf   "$REPO/apps/pfield"                      "./pfield
 sbatch_file cfd2d  aspec-cfd  "$REPO/apps/cfd2d"                       "./cfd2d +pe 4 +ipc ++server ++server-port $PORT +balancer GreedyRefineLB"
 
 step "site description for the laptop shell"
+SPARE_LINE=""; [ "$SPARE_CORES" -gt 0 ] && SPARE_LINE="spare_cores_per_proc = $SPARE_CORES"
 cat > "$WORK/site.ini" <<EOS
 # appSpector site file for $SITE, written by cluster/setup.sh for $USER.
 # On the laptop: python3 -m appspector, then  site fetch $SITE $SITE_SSH:$WORK/site.ini
@@ -137,25 +141,27 @@ env = {work}/env.sh
 account = $ACCOUNT
 partition = $PARTITION
 cores_per_node = $CORES_PER_NODE
-default_nodes = 1
+${SPARE_LINE:+$SPARE_LINE
+}default_nodes = 1
 default_procs_per_node = 2
 default_pes = 4
-walltime = 00:10:00
+walltime = $WALLTIME
 mem = $MEM
 launcher = $LAUNCHER
 port = $PORT
 auth = yes
 
 [programs]
-cfd2d = {appspector}/apps/cfd2d | ./cfd2d {args} +pe {pes} +ipc ++server ++server-port {port} +balancer GreedyRefineLB
-pfield = {appspector}/apps/pfield | ./pfield {args} +pe {pes} ++server ++server-port {port} +balancer GreedyRefineLB
-wave2d = $EXAMPLES_WAVE | ./wave2d-demo {args} +pe {pes} ++server ++server-port {port}
+cfd2d = {appspector}/apps/cfd2d | ./cfd2d {args} +pe {pes} +ipc${CHARM_EXTRA} ++server ++server-port {port} +balancer GreedyRefineLB
+pfield = {appspector}/apps/pfield | ./pfield {args} +pe {pes}${CHARM_EXTRA} ++server ++server-port {port} +balancer GreedyRefineLB
+wave2d = $EXAMPLES_WAVE | ./wave2d-demo {args} +pe {pes}${CHARM_EXTRA} ++server ++server-port {port}
 ccstest = $EXAMPLES_CCS | ./server {args} +pe {pes} ++server ++server-port {port}
 EOS
 
 step "done"
 echo "work dir:  $WORK"
 echo "site file: $WORK/site.ini"
-echo "on your laptop:  python3 -m appspector"
-echo "  site fetch $SITE $SITE_SSH:$WORK/site.ini     (once)"
-echo "  site $SITE / program pfield -k 16 / pes 16 / run / view"
+echo "on your laptop:"
+echo "  python3 -m appspector   ->  site fetch $SITE $SITE_SSH:$WORK/site.ini   (once)"
+echo "  python3 -m appspector --gui --site $SITE --program cfd2d                (GUI launcher)"
+echo "  or in the shell:  site $SITE / program pfield -k 16 / pes 16 / run / view"

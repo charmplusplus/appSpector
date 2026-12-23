@@ -421,3 +421,25 @@ class ObjLoadTests(unittest.TestCase):
         self.assertEqual(first.pes[1].objs, {(7, 100): 2.0})
         with self.assertRaises(ValueError):
             objload.decode(self.snapshot_bytes([]) + b"x")
+
+    def test_diff_migration_ghost_entries(self):
+        # CkPerfObjLoads keeps a migrated chare's frozen lifetime total on its
+        # old PE for OBJ_EXPIRE (60 s) while its new PE accumulates from 0.
+        # Test both old_pe < new_pe (obj 200: PE 0 -> PE 1) and
+        # new_pe < old_pe (obj 201: PE 1 -> PE 0).
+        s1 = objload.decode(self.snapshot_bytes([
+            (0, 100.0, 99.0, 0.0, [(7, 200, 378.56, 1), (7, 201, 0.06, 1)]),
+            (1, 100.0, 99.0, 0.0, [(7, 200, 0.06, 1),   (7, 201, 350.00, 1)]),
+        ]))
+        s2 = objload.decode(self.snapshot_bytes([
+            (0, 101.0, 100.0, 0.0, [(7, 200, 378.56, 1), (7, 201, 0.12, 1)]),
+            (1, 101.0, 100.0, 0.0, [(7, 200, 0.12, 1),   (7, 201, 350.00, 1)]),
+        ]))
+        d = objload.diff(s1, s2)
+        self.assertEqual({k: round(v, 9) for k, v in d.pes[0].objs.items()},
+                         {(7, 201): 0.06})
+        self.assertEqual({k: round(v, 9) for k, v in d.pes[1].objs.items()},
+                         {(7, 200): 0.06})
+        self.assertAlmostEqual(d.pes[0].utilization(), 0.06)
+        self.assertAlmostEqual(d.pes[1].utilization(), 0.06)
+        self.assertEqual(sum(len(p.objs) for p in d.pes.values()), 2)

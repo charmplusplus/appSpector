@@ -1,0 +1,66 @@
+{
+  "title": "2D Incompressible Flow (cfd2d)",
+  "viewer_size": "960x480",
+  "click_hint": "click interior: dye puff | left/right wall: snap aperture",
+  "preview": "cfd2d_box",
+  "presets": {
+    "Local quick (192x96)": {
+      "nx": 192, "ny": 96, "tx": 8, "ty": 4,
+      "re": 800, "vcycles": 1, "piters": 60, "omega": 1.85
+    },
+    "Local fine (384x192)": {
+      "nx": 384, "ny": 192, "tx": 8, "ty": 4,
+      "re": 1200, "vcycles": 1, "piters": 60, "omega": 1.85
+    },
+    "Delta 2K (2048x1024)": {
+      "nx": 2048, "ny": 1024, "tx": 16, "ty": 8,
+      "re": 2000, "vcycles": 1, "piters": 40, "omega": 1.82
+    },
+    "Delta 4K (4096x2048)": {
+      "nx": 4096, "ny": 2048, "tx": 32, "ty": 16,
+      "re": 3000, "vcycles": 1, "piters": 40, "omega": 1.82
+    },
+    "Delta 1K (1024x512)": {
+      "nx": 1024, "ny": 512, "tx": 16, "ty": 8,
+      "re": 2000, "vcycles": 1, "piters": 40, "omega": 1.82
+    }
+  },
+  "params": [
+    {"name": "nx", "label": "Grid Nx", "flag": "-nx", "type": "int", "default": 192, "min": 32, "max": 8192},
+    {"name": "ny", "label": "Grid Ny", "flag": "-ny", "type": "int", "default": 96, "min": 16, "max": 4096},
+    {"name": "tx", "label": "Tiles Tx", "flag": "-tx", "type": "int", "default": 8, "min": 1, "max": 128},
+    {"name": "ty", "label": "Tiles Ty", "flag": "-ty", "type": "int", "default": 4, "min": 1, "max": 128},
+    {"name": "re", "label": "Reynolds Re", "flag": "-re", "type": "float", "default": 800, "min": 20, "max": 10000},
+    {"name": "gamma", "label": "Upwind gamma", "flag": "-gamma", "type": "float", "default": 0.18, "min": 0.0, "max": 1.0},
+    {"name": "inlet_y0", "label": "Inlet y0", "type": "float", "default": 0.08, "min": 0.02, "max": 0.90},
+    {"name": "inlet_y1", "label": "Inlet y1", "type": "float", "default": 0.36, "min": 0.10, "max": 0.98},
+    {"name": "outlet_y0", "label": "Outlet y0", "type": "float", "default": 0.08, "min": 0.02, "max": 0.90},
+    {"name": "outlet_y1", "label": "Outlet y1", "type": "float", "default": 0.34, "min": 0.10, "max": 0.98},
+    {"name": "obs_x0", "label": "Obstacle x0", "type": "float", "default": 0.25, "min": 0.05, "max": 0.85},
+    {"name": "obs_x1", "label": "Obstacle x1", "type": "float", "default": 0.32, "min": 0.10, "max": 0.92},
+    {"name": "obs_h", "label": "Obstacle height", "type": "float", "default": 0.46, "min": 0.0, "max": 0.85},
+    {"name": "view", "label": "Initial view", "flag": "-view", "type": "choice", "choices": ["flow", "speed", "pressure", "vorticity"], "default": "flow"},
+    {"name": "vcycles", "label": "MG V-cycles", "flag": "-vcycles", "type": "int", "default": 1, "min": 1, "max": 8},
+    {"name": "piters", "label": "Coarse SOR", "flag": "-piters", "type": "int", "default": 60, "min": 10, "max": 200},
+    {"name": "omega", "label": "Coarse omega", "flag": "-omega", "type": "float", "default": 1.85, "min": 1.0, "max": 1.98},
+    {"name": "show_tiles", "label": "Show tile grid", "flag": "-show-tiles", "type": "bool", "default": false}
+  ],
+  "groups": [
+    {"name": "inlet", "flag": "-inlet", "fields": ["inlet_y0", "inlet_y1"]},
+    {"name": "outlet", "flag": "-outlet", "fields": ["outlet_y0", "outlet_y1"]},
+    {"name": "obs", "flag": "-obs", "fields": ["obs_x0", "obs_x1", "obs_h"]}
+  ],
+  "checks": [
+    {"type": "divides", "a": "nx", "b": "tx", "message": "Nx must divide evenly by Tx"},
+    {"type": "divides", "a": "ny", "b": "ty", "message": "Ny must divide evenly by Ty"},
+    {"type": "less", "a": "inlet_y0", "b": "inlet_y1", "message": "Inlet y0 must be < y1"},
+    {"type": "less", "a": "outlet_y0", "b": "outlet_y1", "message": "Outlet y0 must be < y1"},
+    {"type": "less", "a": "obs_x0", "b": "obs_x1", "message": "Obstacle x0 must be < x1"}
+  ],
+  "live_actions": [
+    {"label": "Flow", "handler": "cfdMode", "data": "flow"},
+    {"label": "Speed", "handler": "cfdMode", "data": "speed"},
+    {"label": "Pressure", "handler": "cfdMode", "data": "pressure"},
+    {"label": "Vorticity", "handler": "cfdMode", "data": "vorticity"}
+  ]
+}

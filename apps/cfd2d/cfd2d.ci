@@ -1,0 +1,83 @@
+mainmodule cfd2d {
+  extern module liveViz;
+  initnode void registerReducers();
+
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_FluidTile tiles;
+  readonly CProxy_VizRelay vizRelay;
+
+  readonly int Nx;            // global grid cells in x
+  readonly int Ny;            // global grid cells in y
+  readonly int Tx;            // tiles in x
+  readonly int Ty;            // tiles in y
+  readonly int Bx;            // cells per tile in x (Nx / Tx)
+  readonly int By;            // cells per tile in y (Ny / Ty)
+
+  readonly int coarseBx;      // coarsest distributed tile cells in x
+  readonly int coarseBy;      // coarsest distributed tile cells in y
+  readonly int coarseStride;  // fine cells per coarsest cell
+  readonly int coarseNx;      // global coarsest grid cells in x
+  readonly int coarseNy;      // global coarsest grid cells in y
+
+  readonly double dh;         // uniform cell size dx = dy = 1.0 / Ny
+  readonly double dt;         // timestep
+  readonly double nu;         // kinematic viscosity (U_in * H / Re)
+  readonly double uIn;        // peak inflow velocity
+  readonly double gammaUp;    // donor-cell upwind blend (0=central, 1=full upwind)
+  readonly double omegaSor;   // Red-Black SOR relaxation parameter
+  readonly int poissonIters;  // Red-Black SOR sweeps (fallback if -mg 0 or -coarse-gather 0)
+  readonly int useMg;         // 1 = Geometric Multigrid V-cycle, 0 = plain RB-SOR
+  readonly int mgVcycles;     // Multigrid V-cycles per timestep
+  readonly int mgSmooth;      // Pre/post RB smoothing sweeps per MG level (default 2 = V(2,2))
+  readonly int coarseGather;  // 1 = gather coarsest MG level to PE 0 & serial MG solve
+  readonly int statsEvery;    // Global metrics reduction / nextStep period in steps
+  readonly int maxSteps;      // 0 = run until stopped (for live appSpector viewing)
+  readonly int lbPeriod;      // automatic LB period in steps (0 = only on Balance click)
+  readonly int initialView;   // 0=flow(dye+speed+arrows), 1=speed, 2=pressure, 3=vorticity
+  readonly int showHud;       // 1 = draw live metrics HUD strip at top of liveViz image
+  readonly int showTiles;     // 1 = draw faint chare tile borders in liveViz image
+  readonly int profFlag;      // 1 = print phase timing breakdown on tile (0,0) at maxSteps
+
+  // Geometry in global cell coordinates [0, Nx) x [0, Ny)
+  readonly int inletJ0;       // left-wall inflow aperture y-range [inletJ0, inletJ1)
+  readonly int inletJ1;
+  readonly int outletJ0;      // right-wall outflow aperture y-range [outletJ0, outletJ1)
+  readonly int outletJ1;
+  readonly int obsI0;         // bottom-wall obstacle x-range [obsI0, obsI1)
+  readonly int obsI1;
+  readonly int obsH;          // bottom-wall obstacle height [0, obsH)
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry [reductiontarget] void stepMetrics(CkReductionMsg *m);
+    entry [reductiontarget] void solveCoarse(CkReductionMsg *m);
+    entry void ccsInject(CkCcsRequestMsg *m);
+    entry void ccsBalance(CkCcsRequestMsg *m);
+    entry void ccsMetrics(CkCcsRequestMsg *m);
+    entry void ccsMode(CkCcsRequestMsg *m);
+    entry void ccsGeom(CkCcsRequestMsg *m);
+  };
+
+  array [2D] FluidTile {
+    entry FluidTile();
+    entry [coroutine] void run();
+    entry void takeHaloTargets(int dir, CkTarget t0, CkTarget t1);
+    entry [inbox] void targetsReady();
+    entry [inbox] void haloReady0(CkDataMsg *m);
+    entry [inbox] void haloReady1(CkDataMsg *m);
+    entry [inbox] void coarseSolution(int seq, int n, double sol[n]);
+    entry [inbox] void nextStep(int step, int doLB, int viewMode,
+                                int inJ0, int inJ1, int outJ0, int outJ1,
+                                std::string hudText);
+    entry [inbox] void ResumeFromSync();
+    entry void injectDye(double fx, double fy, double sigma, double strength);
+    entry void requestNextFrame(liveVizRequestMsg *m);
+  };
+
+  array [2D] VizRelay {
+    entry VizRelay();
+    entry void depositTile(int reqLen, char reqBytes[reqLen],
+                           int sx, int sy, int myW, int myH,
+                           int imgLen, unsigned char img[imgLen]);
+  };
+};

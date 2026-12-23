@@ -225,6 +225,18 @@ class Viewer:
         pane = ttk.PanedWindow(root, orient=tk.VERTICAL)
         pane.pack(fill=tk.BOTH, expand=True)
         top = ttk.Frame(pane)
+        if getattr(args, "action", None):
+            act_bar = ttk.Frame(top)
+            act_bar.pack(fill=tk.X, padx=4, pady=2)
+            ttk.Label(act_bar, text="Field / Actions:").pack(side=tk.LEFT, padx=(2, 6))
+            for spec in args.action:
+                parts = spec.split(":", 2)
+                if len(parts) >= 2 and parts[0] and parts[1]:
+                    lbl, handler = parts[0], parts[1]
+                    data = parts[2].encode("utf-8") if len(parts) == 3 else b""
+                    ttk.Button(act_bar, text=lbl,
+                               command=lambda h=handler, d=data, l=lbl: self._oneway(h, d, l)).pack(
+                        side=tk.LEFT, padx=3)
         self.image_canvas = tk.Canvas(top, width=self.width, height=self.height, bg="black",
                                       highlightthickness=0)
         self.image_canvas.pack(fill=tk.BOTH, expand=True)
@@ -249,7 +261,8 @@ class Viewer:
                         command=self.redraw_bottom).pack(side=tk.LEFT, padx=2)
         self.balance_button = ttk.Button(controls, text="Balance", command=self.request_balance)
         self.balance_button.pack(side=tk.RIGHT, padx=6)
-        ttk.Label(controls, text="click in the image adds %d particles" % args.inject_count).pack(side=tk.RIGHT, padx=6)
+        hint = getattr(args, "click_hint", None) or ("click in the image adds %d particles" % args.inject_count)
+        ttk.Label(controls, text=hint).pack(side=tk.RIGHT, padx=6)
         self.image_canvas.bind("<Button-1>", self.on_image_click)
         self.perf_canvas = tk.Canvas(bottom, height=220, bg="white", highlightthickness=0)
         self.perf_canvas.pack(fill=tk.BOTH, expand=True)
@@ -693,6 +706,9 @@ def main(argv=None):
     ap.add_argument("--inject-count", type=int, default=2000, help="particles per click")
     ap.add_argument("--inject-sigma", type=float, default=0.03, help="blob width as a fraction of the image")
     ap.add_argument("--balance", default="pfieldBalance", help="CCS handler the Balance button sends to")
+    ap.add_argument("--click-hint", default=None, help="short hint label describing what clicking the image does")
+    ap.add_argument("--action", action="append", default=[], metavar="LABEL:HANDLER:DATA",
+                    help="repeatable live CCS action button shown above the image pane")
     args = ap.parse_args(argv)
     root = tk.Tk()
     Viewer(root, args)

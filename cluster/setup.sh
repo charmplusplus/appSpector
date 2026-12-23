@@ -93,6 +93,10 @@ step "pfield"
 make -C "$REPO/apps/pfield" clean > /dev/null; make -C "$REPO/apps/pfield" CHARM_HOME="$CBUILD" EXTRA_LDFLAGS= > "$WORK/pfield-build.log" 2>&1 \
   || { echo "pfield build failed; see $WORK/pfield-build.log"; tail -5 "$WORK/pfield-build.log"; exit 1; }
 
+step "cfd2d"
+make -C "$REPO/apps/cfd2d" clean > /dev/null; make -C "$REPO/apps/cfd2d" CHARM_HOME="$CBUILD" EXTRA_LDFLAGS= > "$WORK/cfd2d-build.log" 2>&1 \
+  || { echo "cfd2d build failed; see $WORK/cfd2d-build.log"; tail -5 "$WORK/cfd2d-build.log"; exit 1; }
+
 step "batch scripts (for appspector.launch; the shell generates its own)"
 MEMLINE=""; [ -n "$MEM" ] && MEMLINE="#SBATCH --mem=$MEM"
 sbatch_file() {  # name jobname workdir command
@@ -118,6 +122,7 @@ EOS
 sbatch_file ccs    aspec-ccs  "$EXAMPLES_CCS"  "./server +pe 4 ++server ++server-port $PORT"
 sbatch_file wave2d aspec-wave "$EXAMPLES_WAVE" "./wave2d-demo +pe 4 ++server ++server-port $PORT"
 sbatch_file pfield aspec-pf   "$REPO/apps/pfield"                      "./pfield +pe 4 ++server ++server-port $PORT +balancer GreedyRefineLB"
+sbatch_file cfd2d  aspec-cfd  "$REPO/apps/cfd2d"                       "./cfd2d +pe 4 +ipc ++server ++server-port $PORT +balancer GreedyRefineLB"
 
 step "site description for the laptop shell"
 cat > "$WORK/site.ini" <<EOS
@@ -142,6 +147,7 @@ port = $PORT
 auth = yes
 
 [programs]
+cfd2d = {appspector}/apps/cfd2d | ./cfd2d {args} +pe {pes} +ipc ++server ++server-port {port} +balancer GreedyRefineLB
 pfield = {appspector}/apps/pfield | ./pfield {args} +pe {pes} ++server ++server-port {port} +balancer GreedyRefineLB
 wave2d = $EXAMPLES_WAVE | ./wave2d-demo {args} +pe {pes} ++server ++server-port {port}
 ccstest = $EXAMPLES_CCS | ./server {args} +pe {pes} ++server ++server-port {port}

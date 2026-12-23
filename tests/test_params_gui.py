@@ -3,6 +3,7 @@
 import os
 import sys
 import tempfile
+import threading
 import time
 import tkinter as tk
 import unittest
@@ -162,6 +163,158 @@ class LauncherGuiTest(unittest.TestCase):
                 self.assertIsNone(app.active_job)
                 self.assertEqual(stopped, [("local", "99999")])
         finally:
+            if app is not None:
+                app._on_close()
+            else:
+                root.destroy()
+
+    def _drain_until(self, root, app, predicate, timeout=3.0):
+        deadline = time.time() + timeout
+        while not predicate() and time.time() < deadline:
+            time.sleep(0.02)
+            try:
+                root.after_cancel(app.drain_id)
+            except Exception:
+                pass
+            app._drain_ui()
+
+    def test_close_during_relaunch_cancels_new_job(self):
+        """Race (A): closing while relaunching stops prev_job AND cancels the new job
+        before destroying the window instead of closing early on stale active_job."""
+        root = self._make_root()
+        app = None
+        stopped = []
+        j1 = J.Job(id="10001", site="local", program="cfd2d", args="", pes=4,
+                   port=1234, out="/tmp/o1", submitted=time.time(), key="")
+        j2 = J.Job(id="10002", site="local", program="cfd2d", args="", pes=4,
+                   port=1234, out="/tmp/o2", submitted=time.time(), key="")
+        in_start_2 = threading.Event()
+        release_start_2 = threading.Event()
+        calls = [0]
+
+        def fake_start(site, spec, log=None):
+            calls[0] += 1
+            if calls[0] == 1:
+                return j1
+            in_start_2.set()
+            release_start_2.wait(timeout=3.0)
+            return j2
+
+        def fake_stop(site, job):
+            stopped.append(job.id)
+
+        destroyed = [False]
+        orig_destroy = root.destroy
+
+        def track_destroy():
+            destroyed[0] = True
+            orig_destroy()
+
+        try:
+            app = G.AppSpectorGUI(root, initial_site="local", initial_program="cfd2d")
+            with mock.patch.object(J, "start", side_effect=fake_start), \
+                 mock.patch.object(J, "wait_until_up", return_value=None), \
+                 mock.patch.object(J, "connect", return_value=("127.0.0.1", 1234)), \
+                 mock.patch.object(J, "stop", side_effect=fake_stop), \
+                 mock.patch.object(app, "_launch_viewer_process"), \
+                 mock.patch.object(root, "destroy", side_effect=track_destroy):
+                # Launch #1 completes normally
+                app._on_launch()
+                self._drain_until(root, app, lambda: not app.busy)
+                self.assertEqual(app.active_job.id, "10001")
+
+                # Start Launch #2, wait until it has stopped J1 and entered J.start for J2
+                app._on_launch()
+                self.assertIsNone(app.active_job)
+                self.assertTrue(in_start_2.wait(timeout=3.0))
+
+                # Close while J.start for J2 is still in flight
+                app._on_close()
+                self.assertFalse(destroyed[0])
+                release_start_2.set()
+
+                self._drain_until(root, app, lambda: destroyed[0])
+                self.assertTrue(destroyed[0])
+                self.assertEqual(stopped, ["10001", "10002"])
+        finally:
+            release_start_2.set()
+            if not destroyed[0]:
+                try:
+                    orig_destroy()
+                except tk.TclError:
+                    pass
+
+    def test_stale_launch_messages_ignored_after_stop_and_relaunch(self):
+        """Race (B): stopping during wait_until_up and immediately relaunching must
+        not let the older launch's late failure/completion clobber the new launch."""
+        root = self._make_root()
+        app = None
+        stopped = []
+        j1 = J.Job(id="20001", site="local", program="cfd2d", args="", pes=4,
+                   port=1234, out="/tmp/o1", submitted=time.time(), key="")
+        j2 = J.Job(id="20002", site="local", program="cfd2d", args="", pes=4,
+                   port=1234, out="/tmp/o2", submitted=time.time(), key="")
+        in_wait_1 = threading.Event()
+        release_wait_1 = threading.Event()
+        wait_1_exited = threading.Event()
+        calls = [0]
+
+        def fake_start(site, spec, log=None):
+            calls[0] += 1
+            return j1 if calls[0] == 1 else j2
+
+        def fake_wait(site, job, log=None):
+            if job.id == "20001":
+                in_wait_1.set()
+                release_wait_1.wait(timeout=3.0)
+                wait_1_exited.set()
+                raise RuntimeError("old job died")
+            return None
+
+        def fake_stop(site, job):
+            stopped.append(job.id)
+
+        try:
+            app = G.AppSpectorGUI(root, initial_site="local", initial_program="cfd2d")
+            with mock.patch.object(J, "start", side_effect=fake_start), \
+                 mock.patch.object(J, "wait_until_up", side_effect=fake_wait), \
+                 mock.patch.object(J, "connect", return_value=("127.0.0.1", 1234)), \
+                 mock.patch.object(J, "stop", side_effect=fake_stop), \
+                 mock.patch.object(app, "_launch_viewer_process"):
+                # Launch #1 starts J1 and blocks in wait_until_up
+                app._on_launch()
+                self.assertTrue(in_wait_1.wait(timeout=3.0))
+                self._drain_until(root, app, lambda: app.active_job is not None)
+                self.assertEqual(app.active_job.id, "20001")
+
+                # Stop J1 while Launch #1 worker is still blocked in wait_until_up
+                app._on_stop()
+                self._drain_until(root, app, lambda: not app.busy and app.active_job is None)
+                self.assertEqual(stopped, ["20001"])
+
+                # Launch #2 starts and finishes J2 while Launch #1 worker is still blocked
+                app._on_launch()
+                self._drain_until(root, app, lambda: not app.busy and app.active_job is not None)
+                self.assertEqual(app.active_job.id, "20002")
+
+                # Now release Launch #1 worker so it posts its stale fail_launch
+                release_wait_1.set()
+                self.assertTrue(wait_1_exited.wait(timeout=3.0))
+                time.sleep(0.05)
+                try:
+                    root.after_cancel(app.drain_id)
+                except Exception:
+                    pass
+                app._drain_ui()
+
+                # Launch #2's active job and state must be untouched
+                self.assertFalse(app.busy)
+                self.assertIsNotNone(app.active_job)
+                self.assertEqual(app.active_job.id, "20002")
+                self.assertEqual(stopped, ["20001"])
+                app.stop_on_close_var.set(False)
+        finally:
+            release_wait_1.set()
             if app is not None:
                 app._on_close()
             else:

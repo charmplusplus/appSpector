@@ -152,15 +152,15 @@ modules and Slurm defaults. The script:
 3. builds the example programs: the Converse `ccstest` server, and
    Charm++'s `wave2d` as `wave2d-demo` (liveViz, `-tracemode
    utilization`, runs until stopped);
-4. builds `apps/pfield` in the repository checkout;
+4. builds `apps/pfield` and `apps/cfd2d` in the repository checkout;
 5. writes `env.sh` (modules, `CBUILD` set to the Charm++ build,
-   `LD_LIBRARY_PATH`), batch scripts `ccs.sbatch`, `wave2d.sbatch` and
-   `pfield.sbatch` (for `appspector.launch`; the shell writes its own),
-   and `site.ini`, the site file for the laptop shell.
+   `LD_LIBRARY_PATH`), batch scripts `ccs.sbatch`, `wave2d.sbatch`,
+   `pfield.sbatch` and `cfd2d.sbatch` (for `appspector.launch`; the shell
+   and GUI write their own), and `site.ini`, the site file for the laptop.
 
 Build logs go to `<work dir>/charm-build.log`, `libs-build.log`,
-`wave2d-build.log` and `pfield-build.log`. Running the script again skips
-the clone and the Charm++ build and rebuilds the rest.
+`wave2d-build.log`, `pfield-build.log` and `cfd2d-build.log`. Running the
+script again skips the clone and the Charm++ build and rebuilds the rest.
 
 The default work directory is `/work/hdd/<allocation>/<your user>/appspector`
 on Delta and `/anvil/projects/x-<allocation>/<your user>/software/appspector`
@@ -178,6 +178,7 @@ cluster's own (Anvil sets `$WORK` itself):
 | `APPSPECTOR_WORK` | work directory |
 | `APPSPECTOR_BRANCH` | Charm++ branch (default `recharm`) |
 | `APPSPECTOR_PARTITION`, `APPSPECTOR_ACCOUNT`, `APPSPECTOR_MEM` | Slurm partition, account, memory per job |
+| `APPSPECTOR_WALLTIME`, `APPSPECTOR_SPARE_CORES` | default Slurm walltime and spare cores per process |
 | `APPSPECTOR_PORT` | CCS port (default 1234) |
 | `APPSPECTOR_JOBS` | parallel make jobs (default 16) |
 | `APPSPECTOR_CHARM` | use an existing Charm++ build (next section) |
@@ -194,8 +195,9 @@ appspector> site fetch delta delta:<work dir>/site.ini      # once per cluster
 
 With `APPSPECTOR_CHARM` set to an existing Charm++ build directory, the
 script builds no Charm++. It copies the `ccstest` and `wave2d` example
-sources into `<work dir>/examples` and builds them and pfield there, in
-about a minute. The shared build must include liveViz.
+sources into `<work dir>/examples` and builds them, `pfield`, and `cfd2d`
+in about a minute (or ~15 seconds if examples are skipped/cached). The
+shared build must include liveViz.
 
 To prepare a class: run `cluster/setup.sh` once under your account, make
 the work directory group-readable (`chmod -R g+rX`), and give students the
@@ -204,6 +206,14 @@ on the cluster:
 
 ```
 APPSPECTOR_CHARM=<the shared build dir> bash cluster/setup.sh delta <allocation>
+```
+
+On their laptop, after fetching `site.ini` once (`site fetch delta ...`),
+students can launch any program from the pre-launch GUI or the shell:
+
+```
+python3 -m appspector --gui --site delta --program cfd2d
+python3 -m appspector --gui --site delta --program pfield
 ```
 
 Each student still needs an account on an allocation, the ssh control
@@ -311,10 +321,19 @@ and opens the viewer. It also takes `--nodes`, `--ppn`, `--port`,
 
 ### The programs a site comes with
 
-A site file written by `cluster/setup.sh` lists three programs, built in
-your own work directory (they are not shared binaries):
+A site file written by `cluster/setup.sh` lists four programs (three if
+`cfd2d` was skipped for lack of C++20 coroutine support), built in your own
+work directory (they are not shared binaries):
 
-- `pfield`, appSpector's demonstration program
+- `cfd2d`, a 2D incompressible Navier-Stokes flow demo
+  ([apps/cfd2d/README.md](../apps/cfd2d/README.md)) written with Charm++ 9.0
+  C++20 coroutines, `CkRegion`/`CkCounter` double-buffered halos, Geometric
+  Multigrid, and a declarative `params.json` manifest for the `--gui`
+  launcher. Click inside the tank to inject dye puffs, click near the left
+  or right wall to snap the inflow/outflow aperture live, use the toolbar
+  buttons to switch between Flow / Speed / Pressure / Vorticity views, and
+  click Balance to trigger `AtSync()`.
+- `pfield`, appSpector's particle-field demonstration program
   ([apps/pfield/README.md](../apps/pfield/README.md) explains the model,
   the arguments and the CCS handlers). Particles live in a K x K array of
   cells and move under a forcing field or by a random walk. Birth and
@@ -331,6 +350,28 @@ pfield and wave2d are good code to read: wave2d for a stencil-style chare
 array with liveViz, pfield for the CCS handlers and AtSync load
 balancing. The built-in `local` site (`appspector/sites/local.ini`) lists
 the same programs, plus `wave2d-small`, for the laptop build.
+
+### The pre-launch GUI and `params.json` manifests
+
+Instead of typing commands in the shell, you can launch from a Tkinter
+pre-launch window:
+
+```
+python3 -m appspector --gui [--site SITE] [--program PROGRAM]
+```
+
+It lets you choose a site and program, edit nodes / processes per node /
+PEs / walltime / port, toggle `--jpeg` and `++server-auth`, submit the job,
+open the viewer once CCS is up, and cancel the job when you close the
+window.
+
+If a program provides a `params.json` file next to its executable (or in
+`apps/<program>/params.json`, see [apps/cfd2d/params.json](../apps/cfd2d/params.json)),
+the GUI renders typed controls, presets, range/divisibility checks, an
+optional interactive geometry preview, and passes the manifest's viewer
+options (`--size`, `--click-hint`, `--action`) when opening the viewer.
+Programs without `params.json` work as before via the free-text **Extra
+args** box.
 
 ### Running a batch script you wrote yourself
 
@@ -402,7 +443,13 @@ A click in the image sends an inject request to the program: the click's
 x and y as fractions of the image, a blob width (`--inject-sigma`, 0.03
 of the image) and a count (`--inject-count`, 2000 particles), to the
 handler `pfieldInject` unless `--inject` names another. The label "click
-in the image adds 2000 particles" beside the controls shows the count.
+in the image adds 2000 particles" beside the controls shows the count, and
+can be customized with `--click-hint TEXT`.
+
+Optional one-way CCS toolbar buttons can be added above the image pane with
+repeated `--action LABEL:HANDLER[:DATA]` flags (for example
+`--action Vorticity:cfdMode:vorticity`). Clicking a button sends `DATA` to
+`HANDLER` on PE 0 and shows the reply on the status line.
 
 ### The bottom panes
 
@@ -641,6 +688,7 @@ Give the viewer your handler names in the program entry's third field
   | `env` | sourced by every batch script (default `{work}/env.sh`) |
   | `account`, `partition` | Slurm account and partition |
   | `cores_per_node` | cores per node |
+  | `spare_cores_per_proc` | extra Slurm cores per process beyond PEs per process (default 0; e.g. 2 on Delta for OS/communication headroom) |
   | `default_nodes`, `default_procs_per_node`, `default_pes` | the defaults for `nodes`, `ppn`, `pes` |
   | `walltime` | default wall time (00:10:00) |
   | `mem` | memory per job |

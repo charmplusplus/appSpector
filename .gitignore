@@ -6,6 +6,12 @@ apps/pfield/*.o
 apps/pfield/*.decl.h
 apps/pfield/*.def.h
 apps/pfield/charmrun
+apps/cfd2d/cfd2d
+apps/cfd2d/*.o
+apps/cfd2d/*.decl.h
+apps/cfd2d/*.def.h
+apps/cfd2d/charmrun
+appspector/sites/delta-*.ini
 __pycache__/
 *.pyc
 *.log

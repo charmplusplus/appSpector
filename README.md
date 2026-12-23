@@ -3,10 +3,53 @@
 appSpector launches a Charm++ job on a cluster (Delta, Anvil) or on the
 laptop and watches it live from the laptop: the program's own liveViz
 image on top, the load on every PE below, one bar per PE stacked by
-chare. The laptop side is plain Python: a command shell
+chare. The laptop side is plain Python: a pre-launch GUI
+(`python3 -m appspector --gui`), a command shell
 (`python3 -m appspector`) that fires jobs, a tkinter viewer
 (`appspector/viewer.py`), and `ccsio`, a CCS client; the laptop needs no
 Charm++ build.
+
+## Quick start (cluster + laptop)
+
+Works for any Charm++ program wired into a site (`cfd2d`, `pfield`,
+`wave2d`, or your own app; programs with a `params.json` manifest get
+typed controls, presets, and live toolbar actions in `--gui`).
+
+1. **Once on the cluster login node** (e.g. NCSA Delta, where `<alloc>` is
+   the `X` in `X-delta-cpu`; omit `APPSPECTOR_CHARM` to build Charm++
+   yourself in ~6 min, or point it at a shared class build to finish in ~15 s):
+
+   ```bash
+   git clone https://github.com/charmplusplus/appSpector.git
+   cd appSpector
+   APPSPECTOR_CHARM=/path/to/shared/charm/reconverse-linux-x86_64 \
+     bash cluster/setup.sh delta <alloc>
+   ```
+
+2. **Once on your laptop** (Python 3 with tkinter; install Pillow for
+   `--jpeg` compression: `pip install pillow`). On Duo clusters such as
+   Delta, configure an SSH ControlMaster in `~/.ssh/config` (see
+   [docs/MANUAL.md](docs/MANUAL.md)) and keep `ssh delta` open in a terminal,
+   then fetch your generated site file:
+
+   ```bash
+   git clone https://github.com/charmplusplus/appSpector.git
+   cd appSpector
+   python3 -m appspector
+   # at the appspector> prompt:
+   site fetch delta delta:/work/hdd/<alloc>/<user>/appspector/site.ini
+   quit
+   ```
+
+3. **Launch and watch live** (pick a preset or adjust PEs/parameters, then
+   click **Launch & View**; closing the viewer stops the tunnel and cancels
+   the Slurm job):
+
+   ```bash
+   python3 -m appspector --gui --site delta --program cfd2d
+   # or use any other program (pfield, wave2d) or the interactive shell:
+   python3 -m appspector --gui --site delta --program pfield
+   ```
 
 ## Documentation
 
@@ -83,7 +126,8 @@ Modules:
 
 - `ccsio/`: the CCS client library described above.
 - `appspector/`: the shell, the viewer, sites, jobs and the launcher.
-- `apps/pfield/`: the demonstration program.
+- `apps/pfield/`: particle-field load-balancing demonstration program.
+- `apps/cfd2d/`: 2D incompressible Navier-Stokes demo (Charm++ 9.0 coroutines, `CkRegion`/`CkCounter` halos, `params.json` GUI manifest).
 - `cluster/`: the cluster setup script and one env file per cluster.
 - `tests/`: unit tests, the fake CCS server, integration and setup scripts.
 - `docs/`: the manual, the design, the history.

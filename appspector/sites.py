@@ -59,6 +59,7 @@ class Site:
     account: str = ""
     partition: str = ""
     cores_per_node: int = 8
+    spare_cores_per_proc: int = 0
     default_nodes: int = 1
     default_procs_per_node: int = 1
     default_pes: int = 4
@@ -109,7 +110,7 @@ def load_site(name_or_path):
     for key in ("scheduler", "ssh", "work", "appspector", "env", "account", "partition", "walltime", "mem", "launcher"):
         if key in sec:
             setattr(s, key, sec[key])
-    for key in ("cores_per_node", "default_nodes", "default_procs_per_node", "default_pes", "port"):
+    for key in ("cores_per_node", "spare_cores_per_proc", "default_nodes", "default_procs_per_node", "default_pes", "port"):
         if key in sec:
             setattr(s, key, int(sec[key]))
     if "auth" in sec:

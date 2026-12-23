@@ -88,7 +88,8 @@ class JobSpec:
             import warnings
             warnings.warn("%d PEs do not divide evenly over %d processes" % (pes, procs))
         pes_per_proc = max(1, math.ceil(pes / max(1, procs)))
-        cores_per_proc = min(max(1, site.cores_per_node // max(1, ppn)), pes_per_proc) if site.scheduler != "local" else 1
+        cores_per_proc = min(max(1, site.cores_per_node // max(1, ppn)),
+                             pes_per_proc + site.spare_cores_per_proc) if site.scheduler != "local" else 1
         port = self.port or site.port
         if self.command:
             directory, command = self.directory or ".", self.command

@@ -39,6 +39,7 @@
 /* readonly */ CProxy_Main mainProxy;
 /* readonly */ CProxy_FluidTile tiles;
 /* readonly */ CProxy_VizRelay vizRelay;
+/* readonly */ CProxy_TileRelay tileRelay;
 
 /* readonly */ int Nx;
 /* readonly */ int Ny;
@@ -695,6 +696,7 @@ public:
     CkPrintf("cfd2d: left inlet y=[%d,%d), right outlet y=[%d,%d), bottom obstacle x=[%d,%d) h=%d\n",
              inletJ0, inletJ1, outletJ0, outletJ1, obsI0, obsI1, obsH);
 
+    tileRelay = CProxy_TileRelay::ckNew();
     CkArrayOptions opts(Tx, Ty);
     tiles = CProxy_FluidTile::ckNew(opts);
     vizRelay = CProxy_VizRelay::ckNew(Tx, Ty);
@@ -739,7 +741,7 @@ public:
     coarseMg.updateOutlet(activeOutJ0, activeOutJ1);
     coarseMg.solve(rhsPtr, coarseSolScratch.data());
     coarseSeq = (coarseSeq % 30000) + 1;
-    tiles.coarseSolution(coarseSeq, cN, coarseSolScratch.data());
+    tileRelay.deliverCoarse(coarseSeq, cN, coarseSolScratch.data());
   }
 
   void stepMetrics(CkReductionMsg *m) {
@@ -776,7 +778,7 @@ public:
     }
     activeOutJ0 = curOutJ0;
     activeOutJ1 = curOutJ1;
-    tiles.nextStep(stepNo, doLB, viewMode, curInJ0, curInJ1, curOutJ0, curOutJ1, lastHud);
+    tileRelay.deliverNextStep(stepNo, doLB, viewMode, curInJ0, curInJ1, curOutJ0, curOutJ1, lastHud);
   }
 
   static void snapAperture(double fyPhys, int &j0, int &j1) {
@@ -906,6 +908,33 @@ struct MgLevel {
     er | bx; er | by; er | w; er | h; er | stride; er | dhL; er | allFluid;
     er | solid; er | u; er | f;
   }
+};
+
+// ---------------------------------------------------------------------------
+// TileRelay: per-PE CkGroup that relays high-frequency coarse-MG and nextStep
+// broadcasts to local FluidTiles without retaining history in CkArray BcastQueue.
+// ---------------------------------------------------------------------------
+class FluidTile;
+
+class TileRelay : public CBase_TileRelay {
+  std::vector<FluidTile *> localTiles;
+public:
+  TileRelay() {}
+  void add(FluidTile *t) {
+    if (std::find(localTiles.begin(), localTiles.end(), t) == localTiles.end())
+      localTiles.push_back(t);
+  }
+  void remove(FluidTile *t) {
+    auto it = std::find(localTiles.begin(), localTiles.end(), t);
+    if (it != localTiles.end()) {
+      *it = localTiles.back();
+      localTiles.pop_back();
+    }
+  }
+  void deliverCoarse(int seq, int n, const double *sol);
+  void deliverNextStep(int step, int doLB, int viewMode,
+                       int inJ0, int inJ1, int outJ0, int outJ1,
+                       const std::string &hudText);
 };
 
 // ---------------------------------------------------------------------------
@@ -1820,9 +1849,26 @@ class FluidTile : public CBase_FluidTile {
   }
 
 public:
+  void applyCoarseFromRelay(const double *solFlat) {
+    unpackCoarseSolution(solFlat);
+  }
+
+  void applyNextStepFromRelay(int doLB, int viewMode,
+                              int inJ0, int inJ1, int outJ0, int outJ1,
+                              const std::string &hudText) {
+    doLBFlag = doLB;
+    curViewMode = viewMode;
+    nextInJ0 = inJ0;
+    nextInJ1 = inJ1;
+    nextOutJ0 = outJ0;
+    nextOutJ1 = outJ1;
+    curHudText = hudText;
+  }
+
   FluidTile() {
     usesAtSync = true;
     initTopology();
+    if (TileRelay *r = tileRelay.ckLocalBranch()) r->add(this);
 
     solid.assign(W * H, 0);
     bool anySolid = false;
@@ -1915,6 +1961,19 @@ public:
   }
 
   FluidTile(CkMigrateMessage *m) : CBase_FluidTile(m) {}
+  ~FluidTile() {
+    if (TileRelay *r = tileRelay.ckLocalBranch()) r->remove(this);
+  }
+
+  void ckAboutToMigrate() override {
+    if (TileRelay *r = tileRelay.ckLocalBranch()) r->remove(this);
+    CBase_FluidTile::ckAboutToMigrate();
+  }
+
+  void ckJustMigrated() override {
+    CBase_FluidTile::ckJustMigrated();
+    if (TileRelay *r = tileRelay.ckLocalBranch()) r->add(this);
+  }
 
   void pup(PUP::er &er) {
     if (er.isUnpacking()) initTopology();
@@ -1954,6 +2013,7 @@ public:
   // Main time-marching loop as a migratable C++20 coroutine (ckcoro.h)
   ck::coroutine run() {
     CK_MIGRATABLE {
+      if (TileRelay *r = tileRelay.ckLocalBranch()) r->add(this);
       // 0) Exchange CkTargets with cardinal neighbors once
       if (numNeighbors > 0) {
         if (hasWest) {
@@ -2074,10 +2134,7 @@ public:
             if (coarseGather) {
               coarseSeq = (coarseSeq % 30000) + 1;
               contributeCoarseRhs();
-              CK_WHEN_BLOCK(inbox::coarseSolution(coarseSeq), cseq, nSol, solPtr) {
-                (void)cseq; (void)nSol;
-                unpackCoarseSolution(solPtr);
-              }
+              CK_WHEN(inbox::coarseReady(coarseSeq), ck::coro::skip);
             } else {
               mgLvl = (int)mg.size();
               for (piter = 0; piter < poissonIters; piter++) {
@@ -2249,8 +2306,7 @@ public:
             contribute(sizeof(StepStats), &st, metricsReducerType,
                        CkCallback(CkReductionTarget(Main, stepMetrics), mainProxy));
           }
-          CK_WHEN(inbox::nextStep(step), ck::coro::skip, doLBFlag, curViewMode,
-                  nextInJ0, nextInJ1, nextOutJ0, nextOutJ1, curHudText);
+          CK_WHEN(inbox::nextStepReady(step), ck::coro::skip);
 
           if (nextInJ0 != curInJ0 || nextInJ1 != curInJ1 ||
               nextOutJ0 != curOutJ0 || nextOutJ1 != curOutJ1) {
@@ -2470,6 +2526,25 @@ public:
     delete m;
   }
 };
+
+void TileRelay::deliverCoarse(int seq, int n, const double *sol) {
+  (void)n;
+  std::vector<FluidTile *> snap = localTiles;
+  for (FluidTile *t : snap) {
+    t->applyCoarseFromRelay(sol);
+    tiles(t->thisIndex.x, t->thisIndex.y).coarseReady(seq);
+  }
+}
+
+void TileRelay::deliverNextStep(int step, int doLB, int viewMode,
+                                int inJ0, int inJ1, int outJ0, int outJ1,
+                                const std::string &hudText) {
+  std::vector<FluidTile *> snap = localTiles;
+  for (FluidTile *t : snap) {
+    t->applyNextStepFromRelay(doLB, viewMode, inJ0, inJ1, outJ0, outJ1, hudText);
+    tiles(t->thisIndex.x, t->thisIndex.y).nextStepReady(step);
+  }
+}
 
 class VizRelay : public CBase_VizRelay {
 public:

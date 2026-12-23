@@ -5,6 +5,7 @@ mainmodule cfd2d {
   readonly CProxy_Main mainProxy;
   readonly CProxy_FluidTile tiles;
   readonly CProxy_VizRelay vizRelay;
+  readonly CProxy_TileRelay tileRelay;
 
   readonly int Nx;            // global grid cells in x
   readonly int Ny;            // global grid cells in y
@@ -58,6 +59,14 @@ mainmodule cfd2d {
     entry void ccsGeom(CkCcsRequestMsg *m);
   };
 
+  group TileRelay {
+    entry TileRelay();
+    entry void deliverCoarse(int seq, int n, double sol[n]);
+    entry void deliverNextStep(int step, int doLB, int viewMode,
+                               int inJ0, int inJ1, int outJ0, int outJ1,
+                               std::string hudText);
+  };
+
   array [2D] FluidTile {
     entry FluidTile();
     entry [coroutine] void run();
@@ -65,10 +74,8 @@ mainmodule cfd2d {
     entry [inbox] void targetsReady();
     entry [inbox] void haloReady0(CkDataMsg *m);
     entry [inbox] void haloReady1(CkDataMsg *m);
-    entry [inbox] void coarseSolution(int seq, int n, double sol[n]);
-    entry [inbox] void nextStep(int step, int doLB, int viewMode,
-                                int inJ0, int inJ1, int outJ0, int outJ1,
-                                std::string hudText);
+    entry [inbox] void coarseReady(int seq);
+    entry [inbox] void nextStepReady(int step);
     entry [inbox] void ResumeFromSync();
     entry void injectDye(double fx, double fy, double sigma, double strength);
     entry void requestNextFrame(liveVizRequestMsg *m);

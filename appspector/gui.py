@@ -14,6 +14,7 @@ import ctypes
 import ctypes.util
 import os
 import queue
+import re
 import shlex
 import subprocess
 import sys
@@ -25,6 +26,8 @@ from . import jobs as J
 from . import launch as L
 from . import params as P
 from . import sites as S
+
+_WALLTIME_RE = re.compile(r"^(?:\d+-)?\d+(?::\d{1,2}){0,2}$")
 
 
 def _activate_macos_app():
@@ -73,6 +76,10 @@ class AppSpectorGUI:
         self.active_site = None
         self.viewer_proc = None
         self.busy = False
+        self._closing = False
+        self._cancel_event = threading.Event()
+        self._stop_lock = threading.Lock()
+        self._stopped_ids = set()
         self.ui_q = queue.Queue()
 
         # -- Top row: Site, Program, Preset -----------------------------------
@@ -203,26 +210,56 @@ class AppSpectorGUI:
                     self.log_text.configure(state="disabled")
                 elif kind == "status":
                     self.status_var.set(payload)
-                elif kind == "done_launch":
-                    job, host, port = payload
-                    self.busy = False
+                elif kind == "job_started":
+                    site, job = payload
+                    self.active_site = site
                     self.active_job = job
+                    if not self._closing:
+                        self.stop_btn.configure(state="normal")
+                elif kind == "done_launch":
+                    site, job, host, port = payload
+                    self.busy = False
+                    self.active_site = site
+                    self.active_job = job
+                    if self._closing:
+                        self._finish_destroy()
+                        return
                     self.launch_btn.configure(state="normal")
                     self.view_btn.configure(state="normal")
                     self.stop_btn.configure(state="normal")
                     self._launch_viewer_process(host, port, job)
                 elif kind == "fail_launch":
                     self.busy = False
+                    self.active_job = None
+                    self.active_site = None
+                    if self._closing:
+                        self._finish_destroy()
+                        return
                     self.launch_btn.configure(state="normal")
-                    if self.active_job is not None:
-                        self.stop_btn.configure(state="normal")
+                    self.view_btn.configure(state="disabled")
+                    self.stop_btn.configure(state="disabled")
+                elif kind == "open_viewer":
+                    job, host, port = payload
+                    if not self._closing:
+                        if self.active_job is not None:
+                            self.view_btn.configure(state="normal")
+                        self._launch_viewer_process(host, port, job)
+                elif kind == "fail_viewer":
+                    if not self._closing and self.active_job is not None:
+                        self.view_btn.configure(state="normal")
                 elif kind == "done_stop":
                     self.active_job = None
                     self.active_site = None
                     self.busy = False
+                    if self._closing:
+                        self._finish_destroy()
+                        return
                     self.launch_btn.configure(state="normal")
                     self.view_btn.configure(state="disabled")
                     self.stop_btn.configure(state="disabled")
+                elif kind == "finish_close":
+                    self._finish_destroy()
+                    return
         except queue.Empty:
             pass
         self.drain_id = self.root.after(100, self._drain_ui)
@@ -456,19 +493,41 @@ class AppSpectorGUI:
         errs = P.validate_values(self.manifest, vals)
         if errs:
             raise ValueError("; ".join(errs))
+        pes = int(self.pes_var.get())
+        nodes = int(self.nodes_var.get())
+        ppn = int(self.ppn_var.get())
+        port = int(self.port_var.get())
+        walltime = self.wall_var.get().strip()
+        if pes < 1 or nodes < 1 or ppn < 1:
+            raise ValueError("nodes, procs/node, and PEs must be >= 1")
+        if not (1 <= port <= 65535):
+            raise ValueError("port must be in 1..65535")
+        if walltime and not _WALLTIME_RE.match(walltime):
+            raise ValueError("invalid walltime %r (expected HH:MM:SS or D-HH:MM:SS)" % walltime)
         return J.JobSpec(
             program=self.prog_var.get(),
             args=P.build_args(self.manifest, vals, self.extra_args_var.get()),
-            pes=int(self.pes_var.get()),
-            nodes=int(self.nodes_var.get()),
-            procs_per_node=int(self.ppn_var.get()),
-            walltime=self.wall_var.get().strip(),
-            port=int(self.port_var.get()),
+            pes=pes,
+            nodes=nodes,
+            procs_per_node=ppn,
+            walltime=walltime,
+            port=port,
             auth=bool(self.auth_var.get()),
         )
 
+    def _stop_job_once(self, site, job):
+        """Idempotent J.stop wrapper safe to call from cancel/stop/close workers."""
+        if job is None or site is None:
+            return False
+        with self._stop_lock:
+            if job.id in self._stopped_ids:
+                return False
+            self._stopped_ids.add(job.id)
+        J.stop(site, job)
+        return True
+
     def _on_launch(self):
-        if self.busy:
+        if self.busy or self._closing:
             return
         try:
             spec = self._build_spec()
@@ -480,7 +539,7 @@ class AppSpectorGUI:
         # Stop any previous active job from this window before starting a new one
         prev_job, prev_site = self.active_job, self.active_site
         site = self.site
-        self.active_site = site
+        self._cancel_event.clear()
         self.busy = True
         self.launch_btn.configure(state="disabled")
         self.view_btn.configure(state="disabled")
@@ -490,22 +549,48 @@ class AppSpectorGUI:
         self._log("args: %s" % spec.args)
 
         def worker():
+            job = None
             try:
                 if prev_job is not None and prev_site is not None:
                     self._log("Stopping previous job %s ..." % prev_job.id)
                     self._kill_viewer()
-                    J.stop(prev_site, prev_job)
+                    self._stop_job_once(prev_site, prev_job)
+                if self._cancel_event.is_set():
+                    self.ui_q.put(("fail_launch", "cancelled"))
+                    return
                 job = J.start(site, spec, log=self._log)
+                self.ui_q.put(("job_started", (site, job)))
+                if self._cancel_event.is_set():
+                    self._log("Cancelling job %s ..." % job.id)
+                    self._stop_job_once(site, job)
+                    self.ui_q.put(("fail_launch", "cancelled"))
+                    return
                 self._set_status("Waiting for CCS on %s (%s) ..." % (site.name, job.id))
                 J.wait_until_up(site, job, log=self._log)
+                if self._cancel_event.is_set():
+                    self._log("Cancelling job %s ..." % job.id)
+                    self._stop_job_once(site, job)
+                    self.ui_q.put(("fail_launch", "cancelled"))
+                    return
                 self._log("CCS ready on %s:%d (node %s)" % (job.ip, job.port, job.node))
                 host, local_port = J.connect(site, job)
+                if self._cancel_event.is_set():
+                    self._stop_job_once(site, job)
+                    self.ui_q.put(("fail_launch", "cancelled"))
+                    return
                 self._log("Connected endpoint: %s:%d" % (host, local_port))
                 self._set_status("Running %s (%s) on %s:%d" % (job.program, job.id, host, local_port))
-                self.ui_q.put(("done_launch", (job, host, local_port)))
+                self.ui_q.put(("done_launch", (site, job, host, local_port)))
             except Exception as e:
-                self._log("ERROR: %s" % e)
-                self._set_status("Launch failed: %s" % e)
+                if job is not None:
+                    try:
+                        if self._stop_job_once(site, job):
+                            self._log("Cancelled job %s on %s after launch failure." % (job.id, site.name))
+                    except Exception as se:
+                        self._log("WARNING: failed to cancel job %s: %s" % (job.id, se))
+                if not self._cancel_event.is_set():
+                    self._log("ERROR: %s" % e)
+                    self._set_status("Launch failed: %s" % e)
                 self.ui_q.put(("fail_launch", str(e)))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -524,13 +609,23 @@ class AppSpectorGUI:
         self.viewer_proc = subprocess.Popen(cmd)
 
     def _open_viewer_for_active(self):
-        if not self.active_job or not self.active_site:
+        if not self.active_job or not self.active_site or self._closing:
             return
-        try:
-            host, port = J.connect(self.active_site, self.active_job)
-            self._launch_viewer_process(host, port, self.active_job)
-        except Exception as e:
-            self._log("ERROR opening viewer: %s" % e)
+        job, site = self.active_job, self.active_site
+        self.view_btn.configure(state="disabled")
+        self._set_status("Connecting viewer to %s (%s) ..." % (site.name, job.id))
+
+        def worker():
+            try:
+                host, port = J.connect(site, job)
+                self._set_status("Running %s (%s) on %s:%d" % (job.program, job.id, host, port))
+                self.ui_q.put(("open_viewer", (job, host, port)))
+            except Exception as e:
+                self._log("ERROR opening viewer: %s" % e)
+                self._set_status("Viewer connect failed: %s" % e)
+                self.ui_q.put(("fail_viewer", str(e)))
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _kill_viewer(self):
         if self.viewer_proc is not None and self.viewer_proc.poll() is None:
@@ -543,16 +638,21 @@ class AppSpectorGUI:
 
     def _on_stop(self):
         if not self.active_job or not self.active_site:
+            if self.busy:
+                self._cancel_event.set()
+                self._set_status("Cancelling launch ...")
             return
         job, site = self.active_job, self.active_site
+        self._cancel_event.set()
         self.stop_btn.configure(state="disabled")
+        self.view_btn.configure(state="disabled")
         self._set_status("Stopping %s ..." % job.id)
 
         def worker():
             self._kill_viewer()
             try:
-                J.stop(site, job)
-                self._log("Stopped job %s on %s." % (job.id, site.name))
+                if self._stop_job_once(site, job):
+                    self._log("Stopped job %s on %s." % (job.id, site.name))
                 self._set_status("Stopped %s." % job.id)
             except Exception as e:
                 self._log("ERROR stopping %s: %s" % (job.id, e))
@@ -561,15 +661,46 @@ class AppSpectorGUI:
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def _finish_destroy(self):
+        try:
+            self.root.after_cancel(self.drain_id)
+        except Exception:
+            pass
+        try:
+            self.root.destroy()
+        except tk.TclError:
+            pass
+
     def _on_close(self):
+        if self._closing:
+            return
+        self._closing = True
+        self._cancel_event.set()
         self._kill_viewer()
         if self.stop_on_close_var.get() and self.active_job and self.active_site:
-            try:
-                J.stop(self.active_site, self.active_job)
-            except Exception:
-                pass
-        self.root.after_cancel(self.drain_id)
-        self.root.destroy()
+            job, site = self.active_job, self.active_site
+            self.launch_btn.configure(state="disabled")
+            self.view_btn.configure(state="disabled")
+            self.stop_btn.configure(state="disabled")
+            self._set_status("Stopping %s before closing ..." % job.id)
+
+            def worker():
+                try:
+                    self._stop_job_once(site, job)
+                except Exception:
+                    pass
+                self.ui_q.put(("finish_close", None))
+
+            threading.Thread(target=worker, daemon=True).start()
+            return
+        if self.stop_on_close_var.get() and self.busy:
+            # Launch worker is in J.start(); let it cancel the job and post fail_launch
+            self.launch_btn.configure(state="disabled")
+            self.view_btn.configure(state="disabled")
+            self.stop_btn.configure(state="disabled")
+            self._set_status("Cancelling pending launch before closing ...")
+            return
+        self._finish_destroy()
 
 
 def main(argv=None):

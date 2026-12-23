@@ -4,17 +4,17 @@
 UNAME := $(shell uname -s)-$(shell uname -m)
 ifeq ($(UNAME),Darwin-arm64)
   ARCH ?= reconverse-darwin-arm8
-  ARCH_FLAGS ?= -mcpu=native
 else ifeq ($(UNAME),Linux-x86_64)
   ARCH ?= reconverse-linux-x86_64
-  ARCH_FLAGS ?= -march=native
 else
   ARCH ?= reconverse-linux-arm8
-  ARCH_FLAGS ?= -march=native
 endif
 REPO := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/../..)
 CHARM_HOME ?= $(REPO)/charm-wt/$(ARCH)
 CHARMC = $(CHARM_HOME)/bin/charmc $(OPTS)
+# Keep default flags portable across login/compute CPUs; opt into -march=native
+# or -mcpu=native via ARCH_FLAGS when login and compute microarchitectures match.
+ARCH_FLAGS ?=
 OPT_FLAGS ?= -O3 $(ARCH_FLAGS) -fno-math-errno -fno-trapping-math
 # libmoduleliveViz.dep asks for -ljpeg; MacPorts keeps it in /opt/local/lib
 EXTRA_LDFLAGS ?= $(shell [ -d /opt/local/lib ] && echo -L/opt/local/lib)

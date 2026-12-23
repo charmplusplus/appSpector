@@ -41,8 +41,8 @@
     {"name": "obs_h", "label": "Obstacle height", "type": "float", "default": 0.46, "min": 0.0, "max": 0.85},
     {"name": "view", "label": "Initial view", "flag": "-view", "type": "choice", "choices": ["flow", "speed", "pressure", "vorticity"], "default": "flow"},
     {"name": "vcycles", "label": "MG V-cycles", "flag": "-vcycles", "type": "int", "default": 1, "min": 1, "max": 8},
-    {"name": "piters", "label": "Coarse SOR", "flag": "-piters", "type": "int", "default": 60, "min": 10, "max": 200},
-    {"name": "omega", "label": "Coarse omega", "flag": "-omega", "type": "float", "default": 1.85, "min": 1.0, "max": 1.98},
+    {"name": "piters", "label": "SOR iters (fallback)", "flag": "-piters", "type": "int", "default": 60, "min": 10, "max": 200},
+    {"name": "omega", "label": "SOR omega (fallback)", "flag": "-omega", "type": "float", "default": 1.85, "min": 1.0, "max": 1.98},
     {"name": "show_tiles", "label": "Show tile grid", "flag": "-show-tiles", "type": "bool", "default": false}
   ],
   "groups": [

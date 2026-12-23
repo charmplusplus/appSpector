@@ -97,8 +97,14 @@ make -C "$REPO/apps/pfield" clean > /dev/null; make -C "$REPO/apps/pfield" CHARM
   || { echo "pfield build failed; see $WORK/pfield-build.log"; tail -5 "$WORK/pfield-build.log"; exit 1; }
 
 step "cfd2d"
-make -C "$REPO/apps/cfd2d" clean > /dev/null; make -C "$REPO/apps/cfd2d" CHARM_HOME="$CBUILD" EXTRA_LDFLAGS= > "$WORK/cfd2d-build.log" 2>&1 \
-  || { echo "cfd2d build failed; see $WORK/cfd2d-build.log"; tail -5 "$WORK/cfd2d-build.log"; exit 1; }
+CFD2D_BUILT=0
+if make -C "$REPO/apps/cfd2d" clean > /dev/null 2>&1 \
+   && make -C "$REPO/apps/cfd2d" CHARM_HOME="$CBUILD" EXTRA_LDFLAGS= > "$WORK/cfd2d-build.log" 2>&1; then
+  CFD2D_BUILT=1
+else
+  echo "WARNING: cfd2d build failed (needs a C++20 compiler with coroutines); continuing without cfd2d. See $WORK/cfd2d-build.log"
+  tail -5 "$WORK/cfd2d-build.log" || true
+fi
 
 step "batch scripts (for appspector.launch; the shell generates its own)"
 MEMLINE=""; [ -n "$MEM" ] && MEMLINE="#SBATCH --mem=$MEM"
@@ -125,10 +131,13 @@ EOS
 sbatch_file ccs    aspec-ccs  "$EXAMPLES_CCS"  "./server +pe 4 ++server ++server-port $PORT"
 sbatch_file wave2d aspec-wave "$EXAMPLES_WAVE" "./wave2d-demo +pe 4 ++server ++server-port $PORT"
 sbatch_file pfield aspec-pf   "$REPO/apps/pfield"                      "./pfield +pe 4 ++server ++server-port $PORT +balancer GreedyRefineLB"
-sbatch_file cfd2d  aspec-cfd  "$REPO/apps/cfd2d"                       "./cfd2d +pe 4 +ipc ++server ++server-port $PORT +balancer GreedyRefineLB"
+if [ "$CFD2D_BUILT" -eq 1 ]; then
+  sbatch_file cfd2d  aspec-cfd  "$REPO/apps/cfd2d"                       "./cfd2d +pe 4 +ipc ++server ++server-port $PORT +balancer GreedyRefineLB"
+fi
 
 step "site description for the laptop shell"
 SPARE_LINE=""; [ "$SPARE_CORES" -gt 0 ] && SPARE_LINE="spare_cores_per_proc = $SPARE_CORES"
+CFD2D_LINE=""; [ "$CFD2D_BUILT" -eq 1 ] && CFD2D_LINE="cfd2d = {appspector}/apps/cfd2d | ./cfd2d {args} +pe {pes} +ipc${CHARM_EXTRA} ++server ++server-port {port} +balancer GreedyRefineLB"
 cat > "$WORK/site.ini" <<EOS
 # appSpector site file for $SITE, written by cluster/setup.sh for $USER.
 # On the laptop: python3 -m appspector, then  site fetch $SITE $SITE_SSH:$WORK/site.ini
@@ -152,8 +161,8 @@ port = $PORT
 auth = yes
 
 [programs]
-cfd2d = {appspector}/apps/cfd2d | ./cfd2d {args} +pe {pes} +ipc${CHARM_EXTRA} ++server ++server-port {port} +balancer GreedyRefineLB
-pfield = {appspector}/apps/pfield | ./pfield {args} +pe {pes}${CHARM_EXTRA} ++server ++server-port {port} +balancer GreedyRefineLB
+${CFD2D_LINE:+$CFD2D_LINE
+}pfield = {appspector}/apps/pfield | ./pfield {args} +pe {pes}${CHARM_EXTRA} ++server ++server-port {port} +balancer GreedyRefineLB
 wave2d = $EXAMPLES_WAVE | ./wave2d-demo {args} +pe {pes}${CHARM_EXTRA} ++server ++server-port {port}
 ccstest = $EXAMPLES_CCS | ./server {args} +pe {pes} ++server ++server-port {port}
 EOS
@@ -163,5 +172,9 @@ echo "work dir:  $WORK"
 echo "site file: $WORK/site.ini"
 echo "on your laptop:"
 echo "  python3 -m appspector   ->  site fetch $SITE $SITE_SSH:$WORK/site.ini   (once)"
-echo "  python3 -m appspector --gui --site $SITE --program cfd2d                (GUI launcher)"
+if [ "$CFD2D_BUILT" -eq 1 ]; then
+  echo "  python3 -m appspector --gui --site $SITE --program cfd2d                (GUI launcher)"
+else
+  echo "  python3 -m appspector --gui --site $SITE --program pfield               (GUI launcher)"
+fi
 echo "  or in the shell:  site $SITE / program pfield -k 16 / pes 16 / run / view"

@@ -626,6 +626,22 @@ public:
     }
     delete m;
 
+    auto finiteOr = [](double v, double def) { return std::isfinite(v) ? v : def; };
+    Re = finiteOr(Re, 800.0);
+    uIn = std::max(1e-6, finiteOr(uIn, 1.0));
+    gammaUp = std::clamp(finiteOr(gammaUp, 0.18), 0.0, 1.0);
+    omegaSor = std::clamp(finiteOr(omegaSor, 1.85), 0.1, 1.99);
+    if (!std::isfinite(dt)) dt = -1.0;
+    inY0  = std::clamp(finiteOr(inY0,  0.08), 0.0, 1.0);
+    inY1  = std::clamp(finiteOr(inY1,  0.36), 0.0, 1.0);
+    outY0 = std::clamp(finiteOr(outY0, 0.08), 0.0, 1.0);
+    outY1 = std::clamp(finiteOr(outY1, 0.34), 0.0, 1.0);
+    obsX0 = std::clamp(finiteOr(obsX0, 0.25), 0.0, 1.0);
+    obsX1 = std::clamp(finiteOr(obsX1, 0.32), 0.0, 1.0);
+    obsY  = std::clamp(finiteOr(obsY,  0.46), 0.0, 1.0);
+
+    if (Nx < 4 || Ny < 4 || Tx <= 0 || Ty <= 0)
+      CkAbort("cfd2d: require Nx >= 4 (%d), Ny >= 4 (%d), Tx > 0 (%d), Ty > 0 (%d)", Nx, Ny, Tx, Ty);
     if (Nx % Tx != 0 || Ny % Ty != 0)
       CkAbort("cfd2d: Nx (%d) must divide by Tx (%d) and Ny (%d) by Ty (%d)", Nx, Tx, Ny, Ty);
     Bx = Nx / Tx;
@@ -658,13 +674,13 @@ public:
       dt = 0.45 * std::min(dtAdv, dtDiff);
     }
 
-    inletJ0 = std::clamp((int)std::round(inY0 * Ny), 1, Ny - 2);
+    inletJ0 = std::clamp((int)std::round(inY0 * Ny), 1, Ny - 3);
     inletJ1 = std::clamp((int)std::round(inY1 * Ny), inletJ0 + 2, Ny - 1);
-    outletJ0 = std::clamp((int)std::round(outY0 * Ny), 1, Ny - 2);
+    outletJ0 = std::clamp((int)std::round(outY0 * Ny), 1, Ny - 3);
     outletJ1 = std::clamp((int)std::round(outY1 * Ny), outletJ0 + 2, Ny - 1);
-    obsI0 = std::clamp((int)std::round(obsX0 * Nx), 2, Nx - 4);
-    obsI1 = std::clamp((int)std::round(obsX1 * Nx), obsI0 + 2, Nx - 2);
-    obsH = std::clamp((int)std::round(obsY * Ny), 0, Ny - 4);
+    obsI0 = std::clamp((int)std::round(obsX0 * Nx), 2, std::max(2, Nx - 4));
+    obsI1 = std::clamp((int)std::round(obsX1 * Nx), std::min(obsI0 + 2, Nx - 2), Nx - 2);
+    obsH = std::clamp((int)std::round(obsY * Ny), 0, std::max(0, Ny - 4));
 
     mainProxy = thisProxy;
     stepNo = 0;
@@ -701,8 +717,13 @@ public:
     tiles = CProxy_FluidTile::ckNew(opts);
     vizRelay = CProxy_VizRelay::ckNew(Tx, Ty);
 
-    // Use unbound VizRelay for liveViz reductions so FluidTile (which owns CkRegions)
-    // has no bound array preventing blocking AtSync() migration.
+    // Use an unbound VizRelay array for liveViz reductions for two reasons:
+    // (1) 3-arg liveVizInit on tiles directly would interleave asynchronous
+    //     liveViz reductions with FluidTile's coarse-gather and metrics reductions
+    //     in different orders on different elements;
+    // (2) 4-arg liveVizInit binds LiveVizBoundElement to FluidTile, and because
+    //     LiveVizBoundElement does not join blocking AtSync(), CkRegion migration
+    //     aborts when a FluidTile migrates.
     liveVizConfig cfg(liveVizConfig::pix_color, true);
     liveVizInit(cfg, vizRelay, CkCallback(CkIndex_FluidTile::requestNextFrame(0), tiles));
 
@@ -782,6 +803,7 @@ public:
   }
 
   static void snapAperture(double fyPhys, int &j0, int &j1) {
+    if (!std::isfinite(fyPhys)) return;
     int w = std::clamp(j1 - j0, 2, Ny - 2);
     int cy = (int)std::round(std::clamp(fyPhys, 0.0, 1.0) * Ny);
     j0 = std::clamp(cy - w / 2, 1, Ny - 1 - w);
@@ -794,6 +816,12 @@ public:
     if (m->length >= 28) {
       PUP_toNetwork_unpack p(m->data);
       p | fx; p | fy; p | sigma; p | count;
+    }
+    if (!std::isfinite(fx) || !std::isfinite(fy) || !std::isfinite(sigma)) {
+      const char *err = "ignored non-finite inject parameters";
+      CcsSendDelayedReply(m->reply, (int)std::strlen(err) + 1, err);
+      delete m;
+      return;
     }
     fx = std::clamp(fx, 0.0, 1.0);
     double fyPhys = std::clamp(1.0 - fy, 0.0, 1.0);
@@ -872,19 +900,25 @@ public:
     char which[32] = {0};
     double a = 0.0, b = 0.0;
     int parsed = sscanf(req.c_str(), "%31s %lf %lf", which, &a, &b);
-    if (parsed >= 2 && std::strcmp(which, "inlet") == 0) {
-      if (parsed == 2) {
+    bool ok2 = (parsed == 2 && std::isfinite(a));
+    bool ok3 = (parsed >= 3 && std::isfinite(a) && std::isfinite(b));
+    if ((ok2 || ok3) && std::strcmp(which, "inlet") == 0) {
+      if (ok2) {
         snapAperture(a, curInJ0, curInJ1);
       } else {
-        curInJ0 = std::clamp((int)std::round(a * Ny), 1, Ny - 3);
-        curInJ1 = std::clamp((int)std::round(b * Ny), curInJ0 + 2, Ny - 1);
+        double lo = std::clamp(a, 0.0, 1.0);
+        double hi = std::clamp(b, 0.0, 1.0);
+        curInJ0 = std::clamp((int)std::round(lo * Ny), 1, Ny - 3);
+        curInJ1 = std::clamp((int)std::round(hi * Ny), curInJ0 + 2, Ny - 1);
       }
-    } else if (parsed >= 2 && std::strcmp(which, "outlet") == 0) {
-      if (parsed == 2) {
+    } else if ((ok2 || ok3) && std::strcmp(which, "outlet") == 0) {
+      if (ok2) {
         snapAperture(a, curOutJ0, curOutJ1);
       } else {
-        curOutJ0 = std::clamp((int)std::round(a * Ny), 1, Ny - 3);
-        curOutJ1 = std::clamp((int)std::round(b * Ny), curOutJ0 + 2, Ny - 1);
+        double lo = std::clamp(a, 0.0, 1.0);
+        double hi = std::clamp(b, 0.0, 1.0);
+        curOutJ0 = std::clamp((int)std::round(lo * Ny), 1, Ny - 3);
+        curOutJ1 = std::clamp((int)std::round(hi * Ny), curOutJ0 + 2, Ny - 1);
       }
     }
     char reply[128];

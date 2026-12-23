@@ -18,9 +18,14 @@ handlers, declarative `params.json` launcher manifest, and `AtSync` load balanci
   2. Pressure Poisson solve (`Nabla^2 p = div(u*) / dt`) via parallel
      **Geometric Multigrid V-cycle** (`-mg 1`, default): coarsens each tile by
      2x down to `>= 2x2` cells per tile with Red-Black Gauss-Seidel smoothing
-     and gathers the coarsest distributed level to PE 0 for an exact serial
-     multigrid solve (`-coarse-gather 1`, default; `-coarse-gather 0` uses
-     distributed RB-SOR, `-mg 0` falls back to plain RB-SOR).
+     and gathers the coarsest distributed level to PE 0 for a serial
+     multigrid solve (3 V(2,2)-cycles with 60 coarsest-level RB-SOR sweeps,
+     `-coarse-gather 1`, default; `-coarse-gather 0` uses distributed RB-SOR,
+     `-mg 0` falls back to plain RB-SOR). Note that the coarse gather builds
+     the full coarse grid at each reduction-tree node and broadcasts the
+     solution every V-cycle (`O(P * T)` traffic with PE 0's serial solve on
+     the critical path): fast for interactive demos up to a few hundred PEs,
+     but not intended for massive-scale runs.
      Boundary conditions: `p = 0` Dirichlet on the right outflow aperture,
      `dp/dn = 0` Neumann on closed walls, obstacle faces, and the left inflow
      aperture.

@@ -13,9 +13,12 @@ from . import params as P
 from . import sites as S
 
 
+NO_SITE = "unknown: no site file"
+
+
 class JobsWindow:
     COLUMNS = (("id", "Job", 110), ("site", "Site", 70), ("program", "Program", 100), ("pes", "PEs", 50),
-               ("state", "State", 130), ("node", "Node", 90), ("started", "Submitted", 110))
+               ("state", "State", 150), ("node", "Node", 90), ("started", "Submitted", 110))
 
     def __init__(self, app):
         self.app = app
@@ -69,7 +72,7 @@ class JobsWindow:
                 try:
                     site = S.load_site(job.site)
                 except (KeyError, ValueError):
-                    rows.append((job, "site file missing"))
+                    rows.append((job, NO_SITE))
                     continue
                 if site.scheduler != "local" and site.ssh not in up:
                     up[site.ssh] = L.reachable(site.ssh)
@@ -94,7 +97,9 @@ class JobsWindow:
                     time.strftime("%m-%d %H:%M", time.localtime(job.submitted))))
             if keep and keep[0] in self.jobs:
                 self.tree.selection_set(keep[0])
-            self.note.set("%d live job(s) started from this computer" % len(rows))
+            lost = sum(state == NO_SITE for _, state in rows)
+            self.note.set("%d live job(s) started from this computer%s" % (
+                len(rows) - lost, "; %d more whose site file is gone, so their state is unknown" % lost if lost else ""))
             self.update_buttons()
         self.work("asking the clusters ...", ask, show)
 

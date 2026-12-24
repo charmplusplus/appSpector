@@ -60,7 +60,7 @@ class AppSpectorGUI:
     def __init__(self, root, initial_site="local", initial_program=""):
         self.root = root
         self.root.title("appSpector Launcher")
-        self.root.minsize(780, 560)
+        self.root.minsize(980, 625)
 
         self.site_map = S.site_files()
         site_names = sorted(self.site_map.keys())

@@ -33,13 +33,10 @@ Run one PE per process (`procs=pes` in the site entry does this):
     srun --mpi=pmix -n 4 c4p-python c4p_demo.py +pe 4 ++server ++server-port 1234
     python -m charmrun.start +p4 c4p_demo.py ++server ++server-port 1234     # laptop
 
-Measured on Delta (job 23524531; 4 processes x 1 PE, cpu-interactive,
-viewer on the laptop through an ssh forward, raw 1100x400): 1263 ms per
-image request (median of 21, of which 0.83 s is charm4py's Python image
-assembly on PE 0), a frame every 3 to 5 s with the viewer's adaptive
-pacing, 150 to 270 steps/s while the viewer polls. pfield on the same path:
-about 0.30 s per image. On an M-series laptop: 340 ms per request, 450
-steps/s while viewing, 900 without.
+Measured on Delta (charm4py 2.0.0b1, job 25635022, 2026-12-24; 4 processes
+x 1 PE, viewer on the laptop through an ssh forward, raw 1100x400): about
+220 ms per image request, a frame about every 0.4 s, 410 steps/s before
+the viewer connected.
 
 A charm4py pitfall this program avoids, worth knowing when writing your
 own:

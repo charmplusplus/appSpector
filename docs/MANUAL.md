@@ -475,6 +475,13 @@ views is immediate.
 The **Balance** button sends a request to the handler `pfieldBalance`
 unless `--balance` names another. In pfield it runs one load-balancing
 step at the end of the current iteration.
+- **Graph** (the button appears only when the program holds graphs, as
+  graphTyles' `gt_server` does): for the graph chosen in the list, vertices
+  by out-degree on a linear scale (the last bar, `64+`, is every larger
+  degree) and on log-log axes, vertices and edges per partition, edges by
+  weight if there are weights, and the edge cut in the bottom line. Point
+  at a bar or a dot to read its value. The numbers are requested the first
+  time a graph is shown and wait behind whatever the program is running.
 
 Watching these views while a program misbehaves (one PE busy and the rest
 idle, or a chare that stops showing up) is a cheap debugging aid. `log`
@@ -490,6 +497,7 @@ in the shell shows the job output alongside.
 | Over-time pane | linked `-tracemode utilization` (Charm++ built `--enable-tracing`); a greyed-out button means the handler is missing and the status line says so |
 | Inject click | a CCS handler like pfield's `pfieldInject`; other programs need their own, named with `--inject` |
 | Balance button | a balancer linked and selected with `+balancer`, plus a CCS handler that starts an LB step, named with `--balance` |
+| Graph pane | CCS handlers `gtInfo`, `gtSignature` and `gtStatus` on PE 0; requests and replies are described at the top of `appspector/graphpane.py` |
 
 The CCS handlers behind these are `lvConfig` and `lvImage` (liveViz),
 `CkPerfObjLoads` or `LBObjLoads` (per-object loads), and `CkPerfSumDetail
@@ -500,7 +508,7 @@ returns the entry-method names).
 
 | Message | Meaning |
 |---|---|
-| `connected: N PE(s) on M node(s); liveViz color, push; K entry names` | the viewer reached the job; it lists what it found |
+| `connected: N PE(s) on M node(s); liveViz color, push; K entry names` | the viewer reached the job; it lists what it found (`; graphs` when there is a Graph pane) |
 | `error: ...` | the first connection failed: wrong host or port, the forward is not up, or a wrong or missing key. The Reconnect button tries again |
 | `frame N  WxH  T ms/request, every P ms` | images are arriving; T is the time the last image request took, P the time from one request to the next (`--image-ms`, or more while requests are slow) |
 | `frame ...  JPEG qQ S KB` | the same with `--jpeg`: quality Q, S KB for the last image |

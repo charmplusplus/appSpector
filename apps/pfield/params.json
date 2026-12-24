@@ -1,0 +1,21 @@
+{
+  "title": "Particle field (pfield)",
+  "viewer_size": "600x600",
+  "click_hint": "click: add a blob of particles",
+  "presets": {
+    "Local quick (8x8 cells)": {"k": 8, "n": 300, "w": 16},
+    "Local uneven (hot spot x8)": {"k": 8, "n": 300, "w": 16, "hot": 8.0, "period": 60},
+    "Delta 16 PEs (16x16 cells)": {"k": 16, "n": 400, "w": 16},
+    "Delta 64 PEs (32x32 cells)": {"k": 32, "n": 400, "w": 16}
+  },
+  "params": [
+    {"name": "k", "label": "Cells per side", "flag": "-k", "type": "int", "default": 8, "min": 1, "max": 256},
+    {"name": "n", "label": "Particles/cell", "flag": "-n", "type": "int", "default": 300, "min": 0, "max": 100000},
+    {"name": "mode", "label": "Motion", "flag": "-mode", "type": "choice", "choices": ["field", "walk"], "default": "field"},
+    {"name": "w", "label": "Field terms", "flag": "-w", "type": "int", "default": 16, "min": 0, "max": 10000},
+    {"name": "death", "label": "Death rate /s", "flag": "-death", "type": "float", "default": 0.02, "min": 0.0, "max": 1.0},
+    {"name": "hot", "label": "Hot spot factor", "flag": "-hot", "type": "float", "default": 3.0, "min": 0.0, "max": 50.0},
+    {"name": "period", "label": "Hot spot period", "flag": "-period", "type": "float", "default": 120, "min": 1, "max": 3600},
+    {"name": "lb", "label": "LB every N steps", "flag": "-lb", "type": "int", "default": 0, "min": 0, "max": 1000000}
+  ]
+}

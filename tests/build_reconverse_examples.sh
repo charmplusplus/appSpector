@@ -7,7 +7,13 @@
 set -eu
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 WT=${WT:-$REPO/charm-wt}
-ARCH=${ARCH:-$(case "$(uname -s)-$(uname -m)" in Darwin-arm64) echo reconverse-darwin-arm8;; Linux-x86_64) echo reconverse-linux-x86_64;; *) echo reconverse-linux-arm8;; esac)}
+if [ -z "${ARCH:-}" ]; then      # not inside $( ): macOS's bash 3.2 cannot parse a case there
+  case "$(uname -s)-$(uname -m)" in
+    Darwin-arm64) ARCH=reconverse-darwin-arm8 ;;
+    Linux-x86_64) ARCH=reconverse-linux-x86_64 ;;
+    *) ARCH=reconverse-linux-arm8 ;;
+  esac
+fi
 B=$WT/$ARCH
 LJPEG=$([ -d /opt/local/lib ] && echo -L/opt/local/lib)
 cd $WT/examples/converse/ccstest
@@ -24,9 +30,9 @@ make clean >/dev/null; make CHARMC="$B/bin/charmc -module liveViz -g $LJPEG" wav
 # long-running demo variant (the worktree copy of wave2d.C guards total_iterations with #ifndef)
 $B/bin/charmc -module liveViz -g -Dtotal_iterations=100000000 -c wave2d.C -o wave2d-demo.o && $B/bin/charmc -module liveViz $LJPEG -tracemode utilization -language charm++ -o wave2d-demo wave2d-demo.o
 $B/bin/charmc -module liveViz -g -Dtotal_iterations=100000000 -DchareArrayWidth=4 -DchareArrayHeight=4 -c wave2d.C -o wave2d-small.o && $B/bin/charmc -module liveViz $LJPEG -tracemode utilization -language charm++ -o wave2d-small wave2d-small.o
+$B/bin/charmc -module liveViz $LJPEG -tracemode utilization -language charm++ -o wave2d-util wave2d.o
 # Molecular2D with liveViz (the worktree copy re-enables requestNextFrame in Patch.ci)
 cd $WT/examples/charm++/Molecular2D && make clean >/dev/null; make CHARMC="$B/bin/charmc -module liveViz $LJPEG -O3 -DRUN_LIVEVIZ -DDEFAULT_FINALSTEPCOUNT=100000000" mol2d > $WT/mol2d-build.log 2>&1 || { echo FAILED mol2d; tail -3 $WT/mol2d-build.log; }
-$B/bin/charmc -module liveViz $LJPEG -tracemode utilization -language charm++ -o wave2d-util wave2d.o
 ls -la $WT/examples/converse/ccstest/server $WT/examples/charm++/wave2d/wave2d $WT/examples/charm++/wave2d/wave2d-util
 # appSpector's own demo program
 make -C $REPO/apps/pfield CHARM_HOME=$B > $WT/pfield-build.log 2>&1 && ls -la $REPO/apps/pfield/pfield || { echo FAILED pfield; tail -3 $WT/pfield-build.log; }

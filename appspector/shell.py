@@ -85,13 +85,11 @@ class Shell(cmd.Cmd):
                 self.say("usage: site fetch NAME SSH_ALIAS:/path/to/site.ini")
                 return
             name, src = words[1], words[2]
-            alias, _, path = src.partition(":")
             try:
-                text = L.ssh(alias, "cat %s" % path)
-            except L.LaunchError as e:
+                dest = J.fetch_site(name, src)
+            except (L.LaunchError, ValueError) as e:
                 self.say(str(e))
                 return
-            dest = S.save_site_text(name, text)
             self.say("saved %s" % dest)
             words = [name]
         try:

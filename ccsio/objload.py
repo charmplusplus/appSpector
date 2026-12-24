@@ -151,25 +151,20 @@ def fetch_any(server, handler=None, timeout=None):
 
 def diff(prev, cur):
     """What happened between two snapshots, per PE. An object's time is the
-    growth of its cumulative value; a value that went down (a load
-    balancing step cleared the database, or the object arrived by
-    migration) counts from zero."""
-    where = {}
-    if prev is not None:
-        for p in prev.pes.values():
-            for k, w in p.objs.items():
-                where[k] = (p.pe, w)
+    growth of its cumulative value on that PE; a value that is new on the PE
+    or went down (migration, or a load-balancing step cleared the database)
+    counts from zero, and an unchanged entry (such as a post-migration ghost
+    waiting to expire in CkPerfObjLoads) produces zero and is omitted."""
     out = {}
     for pe, c in cur.pes.items():
         pp = prev.pes.get(pe) if prev is not None else None
         seconds = c.now - pp.now if pp is not None else 0.0
         idle = c.idle - pp.idle if pp is not None else 0.0
+        prev_objs = pp.objs if pp is not None else {}
         objs = {}
         for k, w in c.objs.items():
-            if k in where and w >= where[k][1]:
-                dt = w - where[k][1]
-            else:
-                dt = w
+            pw = prev_objs.get(k)
+            dt = w - pw if pw is not None and w >= pw else w
             if dt > 0:
                 objs[k] = dt
         out[pe] = PeInterval(pe, max(seconds, 0.0), max(idle, 0.0), objs)

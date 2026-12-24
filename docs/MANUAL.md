@@ -152,15 +152,15 @@ modules and Slurm defaults. The script:
 3. builds the example programs: the Converse `ccstest` server, and
    Charm++'s `wave2d` as `wave2d-demo` (liveViz, `-tracemode
    utilization`, runs until stopped);
-4. builds `apps/pfield` in the repository checkout;
+4. builds `apps/pfield` and `apps/cfd2d` in the repository checkout;
 5. writes `env.sh` (modules, `CBUILD` set to the Charm++ build,
-   `LD_LIBRARY_PATH`), batch scripts `ccs.sbatch`, `wave2d.sbatch` and
-   `pfield.sbatch` (for `appspector.launch`; the shell writes its own),
-   and `site.ini`, the site file for the laptop shell.
+   `LD_LIBRARY_PATH`), batch scripts `ccs.sbatch`, `wave2d.sbatch`,
+   `pfield.sbatch` and `cfd2d.sbatch` (for `appspector.launch`; the shell
+   and GUI write their own), and `site.ini`, the site file for the laptop.
 
 Build logs go to `<work dir>/charm-build.log`, `libs-build.log`,
-`wave2d-build.log` and `pfield-build.log`. Running the script again skips
-the clone and the Charm++ build and rebuilds the rest.
+`wave2d-build.log`, `pfield-build.log` and `cfd2d-build.log`. Running the
+script again skips the clone and the Charm++ build and rebuilds the rest.
 
 The default work directory is `/work/hdd/<allocation>/<your user>/appspector`
 on Delta and `/anvil/projects/x-<allocation>/<your user>/software/appspector`
@@ -178,6 +178,7 @@ cluster's own (Anvil sets `$WORK` itself):
 | `APPSPECTOR_WORK` | work directory |
 | `APPSPECTOR_BRANCH` | Charm++ branch (default `recharm`) |
 | `APPSPECTOR_PARTITION`, `APPSPECTOR_ACCOUNT`, `APPSPECTOR_MEM` | Slurm partition, account, memory per job |
+| `APPSPECTOR_WALLTIME`, `APPSPECTOR_SPARE_CORES` | default Slurm walltime and spare cores per process |
 | `APPSPECTOR_PORT` | CCS port (default 1234) |
 | `APPSPECTOR_JOBS` | parallel make jobs (default 16) |
 | `APPSPECTOR_CHARM` | use an existing Charm++ build (next section) |
@@ -194,8 +195,9 @@ appspector> site fetch delta delta:<work dir>/site.ini      # once per cluster
 
 With `APPSPECTOR_CHARM` set to an existing Charm++ build directory, the
 script builds no Charm++. It copies the `ccstest` and `wave2d` example
-sources into `<work dir>/examples` and builds them and pfield there, in
-about a minute. The shared build must include liveViz.
+sources into `<work dir>/examples` and builds them, `pfield`, and `cfd2d`
+in about a minute (or ~15 seconds if examples are skipped/cached). The
+shared build must include liveViz.
 
 To prepare a class: run `cluster/setup.sh` once under your account, make
 the work directory group-readable (`chmod -R g+rX`), and give students the
@@ -204,6 +206,14 @@ on the cluster:
 
 ```
 APPSPECTOR_CHARM=<the shared build dir> bash cluster/setup.sh delta <allocation>
+```
+
+On their laptop, after fetching `site.ini` once (`site fetch delta ...`),
+students can launch any program from the pre-launch GUI or the shell:
+
+```
+python3 -m appspector --gui --site delta --program cfd2d
+python3 -m appspector --gui --site delta --program pfield
 ```
 
 Each student still needs an account on an allocation, the ssh control
@@ -254,7 +264,7 @@ appspector> quit                                # the job keeps running; 'stop' 
 | `status [ID]` | refresh and show a job's state |
 | `log [ID]` | the last lines of the job's output |
 | `attach ID` | make a recorded job current, and wait for it if it is not up yet |
-| `view [ID] [-- VIEWER-ARGS]` | open the viewer on the job (registers the port forward first) |
+| `view [ID] [-- VIEWER-ARGS]` | open the viewer on the job (registers the port forward first, or shares the one already in place for this job) |
 | `steer [list]`, `steer NAME [ARGS] [K=V]`, `steer eval SOURCE` | call a function a charm4py job exposes (see [Steering a charm4py program](#steering-a-charm4py-program)) |
 | `stop [ID]` | cancel the job and its forward |
 | `quit` | leave the shell; running jobs keep running |
@@ -314,10 +324,19 @@ and opens the viewer. It also takes `--nodes`, `--ppn`, `--port`,
 
 ### The programs a site comes with
 
-A site file written by `cluster/setup.sh` lists three programs, built in
-your own work directory (they are not shared binaries):
+A site file written by `cluster/setup.sh` lists four programs (three if
+`cfd2d` was skipped for lack of C++20 coroutine support), built in your own
+work directory (they are not shared binaries):
 
-- `pfield`, appSpector's demonstration program
+- `cfd2d`, a 2D incompressible Navier-Stokes flow demo
+  ([apps/cfd2d/README.md](../apps/cfd2d/README.md)) written with Charm++ 9.0
+  C++20 coroutines, `CkRegion`/`CkCounter` double-buffered halos, Geometric
+  Multigrid, and a declarative `params.json` manifest for the `--gui`
+  launcher. Click inside the tank to inject dye puffs, click near the left
+  or right wall to snap the inflow/outflow aperture live, use the toolbar
+  buttons to switch between Flow / Speed / Pressure / Vorticity views, and
+  click Balance to trigger `AtSync()`.
+- `pfield`, appSpector's particle-field demonstration program
   ([apps/pfield/README.md](../apps/pfield/README.md) explains the model,
   the arguments and the CCS handlers). Particles live in a K x K array of
   cells and move under a forcing field or by a random walk. Birth and
@@ -334,6 +353,45 @@ pfield and wave2d are good code to read: wave2d for a stencil-style chare
 array with liveViz, pfield for the CCS handlers and AtSync load
 balancing. The built-in `local` site (`appspector/sites/local.ini`) lists
 the same programs, plus `wave2d-small`, for the laptop build.
+
+### The pre-launch GUI and `params.json` manifests
+
+Instead of typing commands in the shell, you can launch from a Tkinter
+pre-launch window:
+
+```
+python3 -m appspector --gui [--site SITE] [--program PROGRAM]
+```
+
+It lets you choose a site and program, edit nodes / processes per node /
+PEs / walltime / port, toggle `--jpeg` and `++server-auth`, submit the job,
+open the viewer once CCS is up, and cancel the job when you close the
+window.
+
+If a program provides a `params.json` file next to its executable (or in
+`apps/<program>/params.json`, see [apps/cfd2d/params.json](../apps/cfd2d/params.json)),
+the GUI renders typed controls, presets, range/divisibility checks, an
+optional interactive geometry preview, and passes the manifest's viewer
+options (`--size`, `--click-hint`, `--action`) when opening the viewer.
+Programs without `params.json` work as before via the free-text **Extra
+args** box.
+
+`cfd2d`, `pfield` and `wave2d` come with manifests. A preview is a small
+class in `appspector/previews.py`; a manifest selects one by name with its
+`preview` key.
+
+While a job is queued or starting, the Log box shows what it prints.
+
+**Jobs ...** lists the live jobs started from this computer, from any
+launcher window, the shell or a script. For the selected job, **Open
+Viewer** connects to it, **Show Log** copies the last lines of its output
+to the Log box, and **Stop Job ...** cancels it after asking. Closing the
+launcher does not stop a job you only opened from this list. One cluster
+connection is open at a time, so viewing a job on another node closes the
+connection of the job viewed before.
+
+**Add ...** beside the Site list copies the `site.ini` that
+`cluster/setup.sh` wrote on a cluster, as `site fetch` does in the shell.
 
 ### Running a batch script you wrote yourself
 
@@ -405,7 +463,13 @@ A click in the image sends an inject request to the program: the click's
 x and y as fractions of the image, a blob width (`--inject-sigma`, 0.03
 of the image) and a count (`--inject-count`, 2000 particles), to the
 handler `pfieldInject` unless `--inject` names another. The label "click
-in the image adds 2000 particles" beside the controls shows the count.
+in the image adds 2000 particles" beside the controls shows the count, and
+can be customized with `--click-hint TEXT`.
+
+Optional one-way CCS toolbar buttons can be added above the image pane with
+repeated `--action LABEL:HANDLER[:DATA]` flags (for example
+`--action Vorticity:cfdMode:vorticity`). Clicking a button sends `DATA` to
+`HANDLER` on PE 0 and shows the reply on the status line.
 
 ### The bottom panes
 
@@ -456,7 +520,7 @@ returns the entry-method names).
 ### Load data from charm4py programs
 
 A charm4py program feeds all three bottom panes from its own handlers once
-it opts in (charm4py branch `ccs-loads`, module `charm4py.appspector`):
+it opts in (module `charm4py.appspector`, in charm4py 2):
 
 ```python
 from charm4py import charm, appspector   # at top level, so every process registers it
@@ -500,14 +564,16 @@ PEs but no chares, so the bars stay empty.
 | Message | Meaning |
 |---|---|
 | `connected: N PE(s) on M node(s); liveViz color, push; K entry names` | the viewer reached the job; it lists what it found |
-| `error: ...` | the first connection failed: wrong host or port, the forward is not up, or a wrong or missing key |
+| `error: ...` | the first connection failed: wrong host or port, the forward is not up, or a wrong or missing key. The Reconnect button tries again |
 | `frame N  WxH  T ms/request, every P ms` | images are arriving; T is the time the last image request took, P the time from one request to the next (`--image-ms`, or more while requests are slow) |
 | `frame ...  JPEG qQ S KB` | the same with `--jpeg`: quality Q, S KB for the last image |
 | `frame ...  raw (JPEG try K of 3 failed)` | with `--jpeg`, the last JPEG request got no JPEG back, so this frame is raw; a hiccup of the forward, or the start of the case below |
 | `JPEG off: the job's liveViz cannot send JPEG ...` (held a few seconds), then `frame ...  raw (job has no JPEG)` | `--jpeg` was given but three JPEG requests in a row got none: the program's Charm++ has no libjpeg; images are raw |
 | `JPEG off: 3 JPEG requests in a row got no reply within T s ...`, then `frame ...  raw (JPEG timed out)` | `--jpeg` was given but no JPEG image came back in time: a stuck job or forward, or a link much slower for JPEG than for raw images. Start the viewer again to retry `--jpeg` |
 | `frame ...  raw (no Pillow for JPEG)`, after `...; JPEG off: Pillow is not installed, raw images` | `--jpeg` was given but Pillow is not installed on the laptop (`pip install Pillow`) |
-| `image: the job is gone (...)` or `perf: the job is gone (...)` | the connection was refused, closed or lost: the program ended or was stopped |
+| `image: the job is gone (...)` or `perf: the job is gone (...)` | the connection was refused, closed or lost: the program ended or was stopped, or its forward is down. The viewer keeps trying for 30 seconds |
+| `stopped: the job is gone, no reply for T s (...)` | nothing answered for 30 seconds, so the viewer stopped asking. If the job is still running and only the forward was lost, restore the forward and press Reconnect. A job that is merely slow (requests time out) does not lead here |
+| `stopped: another job answers on port N now (...)` | the job ended and another one, with another key, has its port: close this window |
 | `image: ...` or `perf: ...` with another error | a request failed for another reason, shown in full |
 | `'over time' pane off: the program has no CkPerfSumDetail handler (link it with -tracemode utilization; charm4py: call charm4py.appspector.serve())` | the over-time button is greyed out |
 | `connected: ...; charm4py loads; K entry names` | a charm4py program serving its own loads (`charm4py.appspector.serve()`): all three panes come from it |
@@ -641,9 +707,8 @@ Give the viewer your handler names in the program entry's third field
 ## charm4py programs
 
 appSpector talks CCS, so a charm4py program (Python on Charm++) works too,
-with a few differences. Measured on Delta in November 2026 against Charm++
-recharm 5e3f7e4 (reconverse) and charm4py main; see
-[apps/c4p_demo/README.md](../apps/c4p_demo/README.md) for the numbers.
+with a few differences. It needs charm4py 2; see
+[apps/c4p_demo/README.md](../apps/c4p_demo/README.md) for measurements on Delta.
 
 **Setting up.** After `cluster/setup.sh`, run on the login node
 
@@ -652,38 +717,35 @@ bash cluster/charm4py.sh delta mzu
 ```
 
 It makes `$WORK/charm4py`: a venv on the cluster's Python module
-(`PYTHON_MODULE` in `cluster/<site>.env`), a Charm++ clone built for the
-`charm4py` target (reconverse, tracing; 10 to 20 minutes the first time),
-charm4py itself, and `bin/c4p-python`, the venv's interpreter with the
+(`PYTHON_MODULE` in `cluster/<site>.env`; Python 3.11 or later), charm4py 2,
+whose build also fetches and builds the Charm++ commit it needs (about 10
+minutes the first time), and `bin/c4p-python`, the venv's interpreter with the
 modules loaded, which batch jobs run. It adds two programs to the site
 file's `[programs]` section, so fetch it again on the laptop (`site fetch delta ...`):
 
 ```
-c4p_demo    = {appspector}/apps/c4p_demo | /work/.../charm4py/bin/c4p-python c4p_demo.py {args} +traceoff +pe {pes} ++server ++server-port {port} | --inject c4pInject | procs=pes
-c4p_liveviz = /work/.../charm4py/src/examples/liveviz | /work/.../charm4py/bin/c4p-python liveviz.py {args} +traceoff +pe {pes} ++server ++server-port {port} | | procs=pes
+c4p_demo    = {appspector}/apps/c4p_demo | /work/.../charm4py/bin/c4p-python c4p_demo.py {args} +pe {pes} ++server ++server-port {port} | --inject c4pInject | procs=pes
+c4p_liveviz = /work/.../charm4py/src/examples/liveviz | /work/.../charm4py/bin/c4p-python liveviz.py {args} +pe {pes} ++server ++server-port {port} | | procs=pes
 ```
 
 Each entry it writes has a comment line `# added by cluster/charm4py.sh ...`
 above it; a rerun replaces those entries and keeps one you wrote or edited
 (no comment line above it: delete the comment to keep your edits). Running
-it again also checks out `C4P_REF` and `C4P_CHARM_REF` again, so a changed
-ref takes effect (a different Charm++ ref needs a rebuild: remove
-`$WORK/charm4py/charm/reconverse-linux-x86_64-charm4py`). With
-`C4P_CHECKOUT=/path/to/charm4py` it installs your checkout as it is: it
-does not apply the liveViz fix there (see Images), only says whether the
-checkout needs it.
+it again fetches `C4P_REF` (default `main`) again and reinstalls; Charm++ is
+rebuilt only when charm4py names another commit. With
+`C4P_CHECKOUT=/path/to/charm4py` it installs your checkout as it is.
 
 Then `program c4p_demo`, `pes 4`, `run`, `view` as for any program.
 
 **One PE per process.** A charm4py process is one Python interpreter and
-runs one PE; several PEs in one process crash at startup. The fourth field
+runs one PE; it refuses to start with more. The fourth field
 of a program entry holds job options, and `procs=pes` makes the processes
 per node follow the PEs per node (so `pes 8` on one node runs 8
 processes with one core each). The PEs must split evenly over the nodes
 (`pes 6` with `nodes 4` is refused, with the nearest values that work),
 and an explicit `ppn` that does not give one process per PE is refused
 too (`ppn 0` goes back to the default); leave `ppn` unset for these
-programs. For your own script:
+programs. The launcher window shows `auto` in Procs/node for them. For your own script:
 `program add mine /path/to/dir | /work/.../charm4py/bin/c4p-python mine.py {args} +pe {pes} ++server ++server-port {port} | | procs=pes`.
 
 **What works.** CCS itself, `++server-auth`, `num_pes`/`num_nodes` (the
@@ -696,32 +758,16 @@ Balance handler. The load panes need the program to opt in (see
 without it the charm4py target, which has no utilization trace module,
 leaves the "over time" view empty and the per-PE bars without load.
 
-**Images.** Stock charm4py main cannot make an image at all (a TypeError
-in `liveviz.py` aborts the job at the first request); `cluster/charm4py.sh`
-applies a one-line fix to its own clone (and prints whether it applied it,
-found it applied, or found it not needed), which still assembles the image pixel by pixel in
-Python on PE 0: a 1100x400 frame costs 1.2 to 1.7 s on Delta (pfield about
-0.3 s). charm4py branch `liveviz-numpy-v2` (until it is merged upstream)
-assembles with NumPy, parses liveViz version 2 requests and answers JPEG
-through Pillow: 0.15 to 0.2 s per raw 1100x400 frame on Delta, 0.09 s and
-about 130 KB with `--jpeg 75`. That liveViz answers image requests
-strictly in order, one deposit per request, so a program must not drop a
-request it has been handed: c4p_demo serves one per step, oldest first.
-With the appSpector viewer, which keeps one image request outstanding,
-there is never more than one waiting, so the same program works with the
-patched stock liveViz and the fixed one.
-
-**Tracing writes files.** The tracing build writes projections logs
-(`<script>.N.log.gz`, several MB a minute per PE) into the program's
-directory. `+traceoff` on the command line (the entries above have it)
-keeps them to a few KB.
+**Images.** charm4py assembles the image with NumPy on PE 0 and answers
+JPEG requests through Pillow. It answers image requests strictly in order,
+one deposit per request, so a program must not drop a request it has been
+handed: c4p_demo serves one per step, oldest first.
 
 ### Steering a charm4py program
 
 A charm4py program can expose Python functions that you call by name
 while it runs, from the shell (`steer`) or the viewer (`--steer`). This
-needs charm4py with the `charm4py.steer` module (branch `ccs-steer` of
-charm4py until it is merged). In the program:
+uses the `charm4py.steer` module of charm4py 2. In the program:
 
 ```python
 from charm4py import charm, Chare, Array, steer
@@ -856,6 +902,7 @@ it is on. Every eval is printed in the job's output.
   | `env` | sourced by every batch script (default `{work}/env.sh`) |
   | `account`, `partition` | Slurm account and partition |
   | `cores_per_node` | cores per node |
+  | `spare_cores_per_proc` | extra Slurm cores per process beyond PEs per process (default 0; e.g. 2 on Delta for OS/communication headroom) |
   | `default_nodes`, `default_procs_per_node`, `default_pes` | the defaults for `nodes`, `ppn`, `pes` |
   | `walltime` | default wall time (00:10:00) |
   | `mem` | memory per job |
@@ -870,8 +917,10 @@ it is on. Every eval is printed in the job's output.
 - `~/.appspector/jobs.json`: the record of the last 50 jobs (site, job id,
   node, port, state, output file and key), so a later shell can `attach`
   and `view`. It holds the job keys, so it is mode 600.
-- `~/.appspector-forward`: the port forward currently registered, so the
-  next `view` or `stop` can remove it.
+- `~/.appspector-forward`: the port forward currently registered. There is
+  one at a time: `view` on the same job shares it (as does a script that
+  calls `jobs.connect`), connecting to another job replaces it, and `stop`
+  on its job removes it.
 - `runs/` in the repository: output (`<program>-<stamp>.out`) and key
   files of jobs on the `local` site.
 

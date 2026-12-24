@@ -49,6 +49,9 @@ from ccsio import liveviz, objload, perf, steer
 PALETTE = ["#4e79a7", "#f28e2b", "#e15759", "#76b7b2", "#59a14f", "#edc948",
            "#b07aa1", "#ff9da7", "#9c755f", "#bab0ac", "#1f77b4", "#aec7e8",
            "#ffbb78", "#98df8a", "#ff9896", "#c5b0d5"]
+GONE_SECONDS = 30.0         # no reply for this long, and connections refused or dropped: the job is gone
+GONE_TRIES = 3              # ... in at least this many requests in a row; also: refusals of our key in a row
+
 PANE_MISSING = {        # why a bottom-pane button is greyed out
     "ep": "'over time' pane off: the program has no CkPerfSumDetail handler (link it with -tracemode utilization; "
           "charm4py: call charm4py.appspector.serve())",
@@ -232,6 +235,18 @@ class Viewer:
         pane = ttk.PanedWindow(root, orient=tk.VERTICAL)
         pane.pack(fill=tk.BOTH, expand=True)
         top = ttk.Frame(pane)
+        if getattr(args, "action", None):
+            act_bar = ttk.Frame(top)
+            act_bar.pack(fill=tk.X, padx=4, pady=2)
+            ttk.Label(act_bar, text="Field / Actions:").pack(side=tk.LEFT, padx=(2, 6))
+            for spec in args.action:
+                parts = spec.split(":", 2)
+                if len(parts) >= 2 and parts[0] and parts[1]:
+                    lbl, handler = parts[0], parts[1]
+                    data = parts[2].encode("utf-8") if len(parts) == 3 else b""
+                    ttk.Button(act_bar, text=lbl,
+                               command=lambda h=handler, d=data, l=lbl: self._oneway(h, d, l)).pack(
+                        side=tk.LEFT, padx=3)
         self.image_canvas = tk.Canvas(top, width=self.width, height=self.height, bg="black",
                                       highlightthickness=0)
         self.image_canvas.pack(fill=tk.BOTH, expand=True)
@@ -256,7 +271,8 @@ class Viewer:
                         command=self.redraw_bottom).pack(side=tk.LEFT, padx=2)
         self.balance_button = ttk.Button(controls, text="Balance", command=self.request_balance)
         self.balance_button.pack(side=tk.RIGHT, padx=6)
-        ttk.Label(controls, text="click in the image adds %d particles" % args.inject_count).pack(side=tk.RIGHT, padx=6)
+        hint = getattr(args, "click_hint", None) or ("click in the image adds %d particles" % args.inject_count)
+        ttk.Label(controls, text=hint).pack(side=tk.RIGHT, padx=6)
         self.image_canvas.bind("<Button-1>", self.on_image_click)
         self.steer_entry = self.steer_calls = None
         if getattr(args, "steer", False):
@@ -272,7 +288,10 @@ class Viewer:
         self.perf_canvas.pack(fill=tk.BOTH, expand=True)
         self.perf_canvas.bind("<Configure>", lambda e: self.redraw_bottom())
         pane.add(bottom, weight=1)
-        ttk.Label(root, textvariable=self.status, anchor="w").pack(fill=tk.X)
+        foot = ttk.Frame(root)
+        foot.pack(fill=tk.X)
+        self.reconnect_button = ttk.Button(foot, text="Reconnect", command=self.reconnect)
+        ttk.Label(foot, textvariable=self.status, anchor="w").pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         self.photo = None
         self.columns = collections.deque(maxlen=300)   # (by_ep, total), ep pane
@@ -289,6 +308,11 @@ class Viewer:
         self.msg_q = queue.Queue()      # (status_line method, text) from worker threads
         self.image_poller = self.perf_poller = None
         self.server = self.config = None
+        self.stopped = False            # polling given up: the job is gone, or another one answers
+        self.last_reply = time.monotonic()      # set by the workers after each good reply
+        self.drops = self.refusals = 0  # failures in a row since then (UI thread)
+        self.failed_since_reply = self.last_reply
+        self.objects_ok = self.ep_ok = False    # that handler has answered on this connection
         self.frames = 0
         self.empty_perf = 0
         self.jpeg = getattr(args, "jpeg", None)     # JPEG quality, None for raw pixels
@@ -306,6 +330,7 @@ class Viewer:
         try:
             self.server = ccsio.Server(self.args.host, self.args.port, key=self.args.key,
                                        timeout=self.args.timeout)
+            self.last_reply = time.monotonic()
             msg = "connected: %d PE(s) on %d node(s)" % (self.server.num_pes, self.server.num_nodes)
             if not self.args.no_image:
                 self.config = liveviz.get_config(self.server)
@@ -338,7 +363,10 @@ class Viewer:
                 self.perf_poller.start()
             self.msg_q.put((self.status_line.alert, msg))
         except Exception as e:
-            self.msg_q.put((self.status_line.alert, "error: %s" % e))
+            text = "error: %s" % e
+            if "does not use authentication" in text:       # all the client can see is a closed connection
+                text += ", or the job or its port forward is gone"
+            self.msg_q.put((self.connect_failed, text))
             return
         if self.steer_calls is not None:
             try:
@@ -425,13 +453,25 @@ class Viewer:
             try:
                 snap, self.objload_handler = objload.fetch_any(self.server, self.objload_handler,
                                                                timeout=self.args.timeout)
-            except (ValueError, ccsio.CcsError):
+                self.objects_ok, self.last_reply = True, time.monotonic()
+            except ccsio.CcsError as e:
+                # a handler that has answered before is not missing: the
+                # job is slow or gone, which the UI thread sorts out
+                if self.objects_ok or isinstance(e, ccsio.CcsAuthError):
+                    raise
+                self.has_objects = False
+            except ValueError:
                 self.has_objects = False
         sd = None
         if self.has_ep_stream:
             try:
                 sd = perf.fetch(self.server, timeout=self.args.timeout, handler=self.ep_handler)
-            except (ValueError, ccsio.CcsError):
+                self.ep_ok, self.last_reply = True, time.monotonic()
+            except ccsio.CcsError as e:
+                if self.ep_ok or isinstance(e, ccsio.CcsAuthError):
+                    raise
+                self.has_ep_stream = False
+            except ValueError:
                 self.has_ep_stream = False
         return (snap, sd)
 
@@ -445,6 +485,7 @@ class Viewer:
                 img = liveviz.get_image(self.server, w, h, config=self.config, timeout=timeout,
                                         compression=liveviz.COMPRESS_JPEG, quality=self.jpeg)
                 self.jpeg_ok, self.jpeg_misses = True, 0
+                self.last_reply = time.monotonic()
                 self.image_note = "  JPEG q%d %.0f KB" % (self.jpeg, img.wire_bytes / 1024.0)
                 return img
             except (ValueError, ccsio.CcsNoReply, ccsio.CcsTimeout) as e:
@@ -481,7 +522,8 @@ class Viewer:
                                     "libjpeg?), raw images from now on (%s)" % e))
         t0 = time.monotonic()
         img = liveviz.get_image(self.server, w, h, config=self.config, timeout=self.args.timeout)
-        self.raw_latency = time.monotonic() - t0
+        self.last_reply = time.monotonic()
+        self.raw_latency = self.last_reply - t0
         return img
 
     # -- UI thread ---------------------------------------------------------
@@ -505,14 +547,81 @@ class Viewer:
             pass
         self.drain_id = self.root.after(50, self.drain)
 
+    def connect_failed(self, text):
+        self.status_line.alert(text)
+        self.show_reconnect()
+
+    def show_reconnect(self):
+        self.reconnect_button.pack(side=tk.RIGHT, padx=6, pady=2)
+
+    def poll_failed(self, what, e):
+        """A poller's request failed. Say so, and stop polling once the job
+        is clearly gone, instead of knocking on the port for as long as the
+        window is open: another job may be given that port later. Two
+        signs: our key is refused GONE_TRIES times in a row (another job
+        answers there now), or nothing has answered for GONE_SECONDS while
+        connections are refused or dropped. Timeouts do not count: a busy
+        job is slow, not gone."""
+        if self.stopped:
+            return
+        if self.last_reply != self.failed_since_reply:      # something answered in between
+            self.failed_since_reply = self.last_reply
+            self.drops = self.refusals = 0
+        if isinstance(e, ccsio.CcsAuthError):
+            self.refusals += 1
+        elif isinstance(e, ccsio.CcsError) and not isinstance(e, ccsio.CcsTimeout):
+            self.drops += 1
+        else:
+            self.drops = self.refusals = 0
+        if self.refusals >= GONE_TRIES:
+            self.stop_polling("stopped: another job answers on port %d now (%s)" % (self.args.port, e))
+        elif self.drops >= GONE_TRIES and time.monotonic() - self.last_reply >= GONE_SECONDS:
+            self.stop_polling("stopped: the job is gone, no reply for %.0f s (%s)"
+                              % (time.monotonic() - self.last_reply, e))
+        else:
+            self.status_line.alert(self.describe(what, e))
+
+    def stop_polling(self, text):
+        self.stopped = True
+        for p in (self.image_poller, self.perf_poller):
+            if p is not None:
+                p.stop.set()
+        self.status_line.alert(text)
+        self.show_reconnect()
+
+    def reconnect(self):
+        """The Reconnect button: the same host, port and key again, e.g.
+        after the forward has been restored."""
+        self.reconnect_button.pack_forget()
+        old = [p for p in (self.image_poller, self.perf_poller) if p is not None]
+        for p in old:
+            p.stop.set()
+        self.image_poller = self.perf_poller = None
+        self.image_q, self.perf_q = queue.Queue(), queue.Queue()    # drop the old pollers' leftovers
+        self.stopped = False
+        self.prev_snapshot = None
+        for b in self.view_buttons.values():
+            b.configure(state="normal")
+        self.status_line.alert("connecting to %s:%s ..." % (self.args.host, self.args.port))
+
+        def run():
+            for p in old:       # a request still in flight must not write into the new connection's state
+                p.join()
+            self.has_objects, self.objects_ok, self.ep_ok = True, False, False
+            self.objload_handler = None
+            self.connect()
+        threading.Thread(target=run, daemon=True).start()
+
     def describe(self, what, e):
+        if isinstance(e, ccsio.CcsAuthError):
+            return "%s: %s" % (what, e)
         if "refused" in str(e) or "closed" in str(e) or "lost" in str(e):
             return "%s: the job is gone (%s)" % (what, e)
         return "%s: %s" % (what, e)
 
     def show_image(self, r):
         if isinstance(r, Exception):
-            self.status_line.alert(self.describe("image", r))
+            self.poll_failed("image", r)
             return
         self.frames += 1
         self.photo = tk_photo_from_image(r, master=self.root)
@@ -524,7 +633,7 @@ class Viewer:
 
     def add_perf(self, r):
         if isinstance(r, Exception):
-            self.status_line.alert(self.describe("perf", r))
+            self.poll_failed("perf", r)
             return
         if isinstance(r, tuple):
             snap, sd = r
@@ -762,6 +871,9 @@ def main(argv=None):
     ap.add_argument("--balance", default="pfieldBalance", help="CCS handler the Balance button sends to")
     ap.add_argument("--steer", action="store_true",
                     help="add a line for steering a charm4py program (charm4py.steer: handler c4pSteer)")
+    ap.add_argument("--click-hint", default=None, help="short hint label describing what clicking the image does")
+    ap.add_argument("--action", action="append", default=[], metavar="LABEL:HANDLER:DATA",
+                    help="repeatable live CCS action button shown above the image pane")
     args = ap.parse_args(argv)
     root = tk.Tk()
     Viewer(root, args)

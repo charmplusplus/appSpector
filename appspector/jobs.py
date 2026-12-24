@@ -17,8 +17,10 @@ without asking. The handshake authenticates each request; it does not
 encrypt the traffic.
 """
 
+import configparser
 import json
 import os
+import re
 import secrets
 import subprocess
 import time
@@ -26,7 +28,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Optional
 
 from . import launch as L
-from .sites import Site
+from .sites import Site, save_site_text
 
 JOBS_FILE = os.path.expanduser("~/.appspector/jobs.json")
 
@@ -103,7 +105,8 @@ class JobSpec:
             import warnings
             warnings.warn("%d PEs do not divide evenly over %d processes" % (pes, procs))
         pes_per_proc = max(1, math.ceil(pes / max(1, procs)))
-        cores_per_proc = min(max(1, site.cores_per_node // max(1, ppn)), pes_per_proc) if site.scheduler != "local" else 1
+        cores_per_proc = min(max(1, site.cores_per_node // max(1, ppn)),
+                             pes_per_proc + site.spare_cores_per_proc) if site.scheduler != "local" else 1
         port = self.port or site.port
         if self.command:
             directory, command = self.directory or ".", self.command
@@ -300,14 +303,20 @@ def _start_local(site, spec, log):
 
 # -- waiting and connecting ---------------------------------------------------
 
-def wait_until_up(site, job, wait_secs=21600, log=print):
-    """Poll until the job prints its CCS line; fills node/ip, records, returns job."""
+def wait_until_up(site, job, wait_secs=21600, log=print, output=None):
+    """Poll until the job prints its CCS line; fills node/ip, records, returns
+    job. output, if given, is called with what the job printed since the
+    last poll."""
+    seen = 0
     if site.scheduler == "local":
         t0 = time.time()
         while time.time() - t0 < wait_secs:
             try:
                 with open(job.out) as f:
                     text = f.read()
+                if output and len(text) > seen:
+                    output(text[seen:])
+                    seen = len(text)
                 from ccsio import parse_server_line
                 ip, port = parse_server_line(text)
                 job.ip, job.node, job.port, job.state = ip, "localhost", port, "up"
@@ -322,7 +331,7 @@ def wait_until_up(site, job, wait_secs=21600, log=print):
             time.sleep(0.5)
         raise L.LaunchError("timed out waiting for %s" % job.id)
     try:
-        ip, port, node = L.wait_for_server(site.ssh, job.id, job.out, wait_secs, log=log)
+        ip, port, node = L.wait_for_server(site.ssh, job.id, job.out, wait_secs, log=log, output=output)
     except L.LaunchError as e:
         if "ended before the server came up" in str(e):
             status(site, job)                 # records the scheduler's final word (failed, cancelled, ...)
@@ -345,15 +354,41 @@ def _port_free(port):
             return False
 
 
+def _answers(job, local_port, timeout=10.0):
+    """True when this job's CCS server answers on the local port and takes
+    the job's key."""
+    import ccsio
+    try:
+        ccsio.Server("127.0.0.1", local_port, key=job.key or None, timeout=timeout)
+        return True
+    except ccsio.CcsError:
+        return False
+
+
 def connect(site, job, local_port=None):
     """Make the job's CCS port reachable; returns (host, port) for ccsio.
     The forward's local port is the job's port unless something on this
     machine already listens there (a local job, another forward), in which
-    case the next free port above it is used."""
+    case the next free port above it is used. A registered forward to this
+    job that still works is used as it is, so a second client (the viewer
+    next to a Python session, say) does not cut off the first; one that no
+    longer works is replaced on the same local port."""
     if site.scheduler == "local":
         return "127.0.0.1", job.port
     if not job.node:
         raise L.LaunchError("job %s is %s and has no node yet; nothing to connect to" % (job.id, job.state))
+    spec = L.forward_current()
+    port, _, target = spec.partition(":")
+    if target == "%s:%d" % (job.node, job.port) and local_port in (None, int(port)):
+        local_port = int(port)
+        if _answers(job, local_port):
+            job.forward = spec
+            record(job)
+            return "127.0.0.1", local_port
+        L.forward_cancel(site.ssh)
+        t0 = time.time()
+        while not _port_free(local_port) and time.time() - t0 < 2.0:
+            time.sleep(0.05)
     local_port = local_port or job.port
     while not _port_free(local_port) and local_port < job.port + 100:
         local_port += 1
@@ -382,6 +417,26 @@ def disconnect(site, job):
 
 
 TERMINAL = ("completed", "failed", "cancelled", "timeout", "ended", "node_fail", "out_of_memory")
+
+
+def fetch_site(name, src):
+    """Copy a site file written by cluster/setup.sh, src = SSH_ALIAS:/path,
+    to this computer under a name; returns its path. Nothing is written
+    unless what came back is a site file."""
+    alias, _, path = src.partition(":")
+    if not re.match(r"^[A-Za-z0-9_][\w.-]*$", name) or name == "local":
+        raise ValueError("'%s' cannot be a site name (letters, digits, - and _; not 'local')" % name)
+    if not re.match(r"^[A-Za-z0-9_][\w.@-]*$", alias) or not re.match(r"^[\w./~$+-]+$", path):
+        raise ValueError("need the cluster's ssh name and the path of site.ini there, not '%s'" % src)
+    text = L.ssh(alias, "cat %s" % path)
+    cp = configparser.ConfigParser(interpolation=None)
+    try:
+        cp.read_string(text)
+    except configparser.Error:
+        pass
+    if not cp.has_section("site"):
+        raise ValueError("%s is not a site file (no [site] section)" % src)
+    return save_site_text(name, text)
 
 
 def status(site, job):

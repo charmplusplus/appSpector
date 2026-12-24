@@ -1,4 +1,4 @@
-# trace files of the tracing charm4py build (run with +traceoff to keep them small)
+# trace files, when charm4py was built with tracing
 *.log.gz
 *.sts
 *.sum

@@ -30,6 +30,10 @@ Clicks: the CCS handler ``c4pInject`` takes the appSpector viewer's click
 payload (x, y, sigma as network-order doubles, int32 count) and adds a
 second, fixed hot spot there for ``-bump`` seconds.
 
+Load panes: ``appspector.serve()`` feeds the viewer's three load panes.
+Steering: ``steer set_hot 80`` (appSpector shell, or the viewer's --steer
+line) changes the uneven work on every chare while the program runs.
+
 Run (one PE per process; appSpector's site entry does this):
     srun -n 4 python -u c4p_demo.py +pe 4 ++server ++server-port 1234
     python -m charmrun.start +p4 c4p_demo.py ++server ++server-port 1234   (laptop)
@@ -44,7 +48,7 @@ import sys
 import time
 
 import numpy as np
-from charm4py import charm, Chare, Array, liveviz
+from charm4py import charm, Chare, Array, appspector, liveviz, steer
 
 
 def opt(args, name, default, cast=int):
@@ -76,6 +80,9 @@ class Cell(Chare):
 
     def add_bump(self, x, y, sigma, until):
         self.bumps.append((x, y, sigma, until))
+
+    def set_hot(self, hot):
+        self.hot = hot
 
     def step(self, t, done, request=None):
         w = 2 * math.pi * t / self.period
@@ -124,11 +131,7 @@ def image_requested(request):
 
 class Driver(Chare):
     """Runs the steps on PE 0: broadcast ``step``, the array's reduction
-    calls ``stepped``, which starts the next one. No Future per step on
-    purpose: charm4py carries a Future's id in a 16-bit Charm++ callback
-    reference number, so the 65536th Future used as a reduction target
-    arrives without its id and the job aborts ("_future_deposit_result()
-    missing 1 required positional argument: 'fid'")."""
+    calls ``stepped``, which starts the next one."""
 
     def __init__(self, cells, steps):
         self.cells, self.steps = cells, steps
@@ -136,8 +139,8 @@ class Driver(Chare):
         self.k = self.done_at = 0
 
     def go(self):
-        # one request per step, oldest first, none dropped: charm4py's liveViz (the fixed one of
-        # branch liveviz-numpy-v2) answers requests strictly in order, one deposit each, so a
+        # one request per step, oldest first, none dropped: charm4py's liveViz
+        # answers requests strictly in order, one deposit each, so a
         # skipped request would pair every later reply with the wrong request. The appSpector
         # viewer has at most one image request outstanding, so the queue is one long at most.
         request = PENDING.pop(0) if PENDING else None
@@ -155,11 +158,27 @@ class Driver(Chare):
             self.go()
 
 
+CELLS = None      # the array, for the steering call (set in main, PE 0)
+
+
+@steer.expose
+def set_hot(passes: int):
+    "Set the extra smoothing passes at the hot spot, on every chare."
+    if not 0 <= passes <= 100000:
+        raise ValueError("passes must be between 0 and 100000")
+    CELLS.set_hot(passes, awaitable=True).get()
+    return passes
+
+
 def main(args):
+    global CELLS
     K, n = opt(args, "-k", 8), opt(args, "-n", 32)
     hot, period = opt(args, "-hot", 40), opt(args, "-period", 30.0, float)
     bump, steps = opt(args, "-bump", 20.0, float), opt(args, "-steps", 0)
     cells = Array(Cell, (K, K), args=[K, n, hot, period])
+    CELLS = cells
+    appspector.serve()
+    steer.init()
     liveviz.LiveViz.init(liveviz.Config(), image_requested)
 
     def inject(msg):
@@ -172,7 +191,7 @@ def main(args):
         charm.CcsSendReply(("hot spot at (%.2f, %.2f) for %.0f s" % (x, y, bump)).encode())
 
     charm.CcsRegisterHandler("c4pInject", inject)
-    print("c4p_demo: %dx%d chares of %dx%d cells on %d PEs; CCS handlers lvImage, lvConfig, c4pInject"
+    print("c4p_demo: %dx%d chares of %dx%d cells on %d PEs; CCS handlers lvImage, lvConfig, c4pInject, c4pSteer"
           % (K, K, n, n, charm.numPes()))
     driver = Chare(Driver, args=[cells, steps], onPE=0)
     driver.go()

@@ -1,13 +1,10 @@
-"""Helpers for cluster/charm4py.sh (run with the venv's python on the login node).
+"""Helper for cluster/charm4py.sh (run with the venv's python on the login node).
 
     python cluster/c4p_setup.py programs SITE_INI C4P_DIR CHARM4PY_SRC
         add the c4p_demo and c4p_liveviz entries to the site file's [programs]
-    python cluster/c4p_setup.py liveviz CHARM4PY_SRC [--check]
-        fix stock charm4py's liveviz.py image assembly (--check: report only,
-        for a checkout that is not ours to edit)
 
-Both edit text, not a configparser round trip, which would drop the file's
-comments. Each prints what it did.
+It edits text, not a configparser round trip, which would drop the file's
+comments, and prints what it did.
 """
 
 import re
@@ -19,9 +16,9 @@ MARK = "# added by cluster/charm4py.sh (it replaces this entry when run again; r
 def program_entries(c4p, src):
     py = c4p + "/bin/c4p-python"
     return [
-        ("c4p_demo", "c4p_demo = {appspector}/apps/c4p_demo | %s c4p_demo.py {args} +traceoff +pe {pes} "
+        ("c4p_demo", "c4p_demo = {appspector}/apps/c4p_demo | %s c4p_demo.py {args} +pe {pes} "
                      "++server ++server-port {port} | --inject c4pInject | procs=pes" % py),
-        ("c4p_liveviz", "c4p_liveviz = %s/examples/liveviz | %s liveviz.py {args} +traceoff +pe {pes} "
+        ("c4p_liveviz", "c4p_liveviz = %s/examples/liveviz | %s liveviz.py {args} +pe {pes} "
                         "++server ++server-port {port} | | procs=pes" % (src, py)),
     ]
 
@@ -70,47 +67,6 @@ def add_programs(text, entries):
     return "\n".join(lines) + "\n", msgs
 
 
-# charm4py main (2026-11) aborts at the first liveViz image: ByteImage.from_contributions does
-# (bytearray + bytes) % 256, which is bytes formatting (TypeError). Same per-pixel sum, done per byte.
-LV_OLD = "= (buffer[dst_pos:dst_pos + bytes_per_pixel] + data[src_pos:src_pos + bytes_per_pixel]) % 256"
-LV_NEW = ("= bytes((a + b) % 256 for a, b in zip(buffer[dst_pos:dst_pos + bytes_per_pixel], "
-          "data[src_pos:src_pos + bytes_per_pixel]))")
-
-
-def liveviz_state(text):
-    """'needs-patch', 'patched' (our fix is in), 'not-needed' (no per-byte
-    % 256 sum at all, e.g. the NumPy liveviz of branch liveviz-numpy-v2),
-    or 'unknown' (a % 256 sum this script does not recognise)."""
-    if LV_OLD in text:
-        return "needs-patch"
-    if LV_NEW in text:
-        return "patched"
-    if "% 256" not in text:
-        return "not-needed"
-    return "unknown"
-
-
-def patch_liveviz(path, check_only=False):
-    """Apply (or with check_only, report) the liveviz fix. Returns (state, message)."""
-    with open(path) as f:
-        text = f.read()
-    state = liveviz_state(text)
-    if state == "needs-patch" and not check_only:
-        with open(path, "w") as f:
-            f.write(text.replace(LV_OLD, LV_NEW))
-        return "applied", "liveviz fix: applied to %s" % path
-    if state == "needs-patch":
-        return state, ("liveviz fix: NOT applied: %s is your checkout, and it has the line that aborts at the "
-                       "first image. Replace\n    %s\n  with\n    %s\n  or use charm4py branch liveviz-numpy-v2."
-                       % (path, LV_OLD, LV_NEW))
-    if state == "patched":
-        return state, "liveviz fix: already applied in %s" % path
-    if state == "not-needed":
-        return state, "liveviz fix: not needed (%s has no per-byte %% 256 sum; NumPy liveviz?)" % path
-    return state, ("liveviz fix: NOT applied: %s has a %% 256 expression this script does not recognise; "
-                   "check ByteImage.from_contributions by hand (images may abort the job)" % path)
-
-
 def main(argv):
     if argv[:1] == ["programs"] and len(argv) == 4:
         path, c4p, src = argv[1:]
@@ -120,10 +76,6 @@ def main(argv):
             f.write(text)
         for m in msgs:
             print("%s: %s" % (path, m))
-        return 0
-    if argv[:1] == ["liveviz"] and len(argv) in (2, 3):
-        state, msg = patch_liveviz(argv[1] + "/charm4py/liveviz.py", check_only=argv[2:] == ["--check"])
-        print(msg)
         return 0
     print(__doc__, file=sys.stderr)
     return 2

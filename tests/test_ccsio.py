@@ -385,7 +385,7 @@ class PerfTests(unittest.TestCase):
         finally:
             srv.close()
 
-    # Bytes written by charm4py.loadfmt (charm4py branch ccs-loads): pin the
+    # Bytes written by charm4py.loadfmt: pin the
     # format the two repositories share.
     C4P_STS = (b'ENTRY CHARE 12 "Cell.work" 0 0\nENTRY CHARE 13 "Cell.__init__" 0 0\n'
                b'ENTRY CHARE 10001 "charm.scheduled callables" 0 0\nENTRY CHARE 10002 "resumed coroutine" 0 0\n')
@@ -446,7 +446,7 @@ class ObjLoadTests(unittest.TestCase):
             srv.close()
 
     # A reply written by charm4py.loadfmt.encode_objloads (charm4py branch
-    # ccs-loads): PE 0 with array 3 element (5,), group 7 and the mainchare;
+    # charm4py 2): PE 0 with array 3 element (5,), group 7 and the mainchare;
     # PE 1 with array 3 element (2, 3).
     C4P_OBJLOADS = bytes.fromhex(
         "02000000000000000000000000005940000000000000244000000000000010400300000005000000"

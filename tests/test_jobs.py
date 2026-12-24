@@ -3,6 +3,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -254,6 +255,24 @@ class AuthTests(unittest.TestCase):
                 J.stop(site, job)
         finally:
             J.JOBS_FILE = old
+
+    def test_reused_pid_is_neither_reported_nor_signalled(self):
+        """The job died unnoticed and its pid went to another program."""
+        import subprocess
+        other = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        try:
+            site = S.load_site("local")
+            job = J.Job(id="local-%d" % other.pid, site="local", program="p", args="", pes=1, port=1, out="/o",
+                        submitted=time.time() - 3600, pid=other.pid, state="running")
+            with mock.patch.object(J, "record"), mock.patch.object(J, "disconnect"):
+                self.assertEqual(J.status(site, job), "ended")
+                J.stop(site, job)
+                self.assertIsNone(other.poll())
+                job.submitted = time.time()             # the job's own process
+                self.assertTrue(J._job_alive(job))
+        finally:
+            other.kill()
+            other.wait()
 
     def test_local_stop_kills_the_whole_job(self):
         """A local job's command can start processes of its own (charmrun.start

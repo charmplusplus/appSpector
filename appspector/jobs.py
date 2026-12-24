@@ -324,7 +324,7 @@ def wait_until_up(site, job, wait_secs=21600, log=print, output=None):
                 return job
             except (OSError, ValueError):
                 pass
-            if job.pid and not _pid_alive(job.pid):
+            if job.pid and not _job_alive(job):
                 job.state = "ended"
                 record(job)
                 raise L.LaunchError("local job %s ended before the server came up; see %s" % (job.id, job.out))
@@ -442,7 +442,7 @@ def fetch_site(name, src):
 def status(site, job):
     """Refresh job.state from the scheduler (or the process)."""
     if site.scheduler == "local":
-        alive = job.pid and _pid_alive(job.pid)
+        alive = _job_alive(job)
         job.state = job.state if (alive and job.state == "up") else ("running" if alive else "ended")
     else:
         text = L.ssh(site.ssh, "squeue -j %s -h -o '%%T %%N' 2>/dev/null; sacct -j %s -n -o State -P 2>/dev/null | head -1"
@@ -461,7 +461,7 @@ def status(site, job):
 def stop(site, job):
     disconnect(site, job)
     if site.scheduler == "local":
-        if job.pid and _pid_alive(job.pid):
+        if _job_alive(job):
             _stop_local(job.pid)
     else:
         L.ssh(site.ssh, "scancel %s" % job.id, check=False)
@@ -511,6 +511,7 @@ def _stop_local(pid, grace=3.0):
     while time.time() - t0 < grace:
         reap()
         if not alive():
+            reap()          # it may have exited between the two calls above
             return
         time.sleep(0.1)
     send(signal.SIGKILL)
@@ -528,6 +529,26 @@ def log_tail(site, job, lines=20):
         except OSError as e:
             return str(e)
     return L.ssh(site.ssh, "tail -n %d %s 2>&1" % (lines, job.out), check=False)
+
+
+def _started_at(pid):
+    """When a process started (seconds since the epoch), None if unknown."""
+    try:
+        text = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
+                              env=dict(os.environ, LC_ALL="C"), timeout=10).stdout
+        return time.mktime(time.strptime(" ".join(text.split()), "%a %b %d %H:%M:%S %Y"))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _job_alive(job):
+    """Whether a local job's process still runs. Its pid may have gone to
+    another process since; that one started well after the job did, and must
+    be neither reported as the job nor signalled."""
+    if not job.pid or not _pid_alive(job.pid):
+        return False
+    t = _started_at(job.pid)
+    return t is None or t < job.submitted + 10
 
 
 def _pid_alive(pid):

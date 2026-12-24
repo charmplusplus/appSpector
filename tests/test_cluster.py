@@ -1,4 +1,4 @@
-"""cluster/c4p_setup.py: the site-file and liveviz.py edits cluster/charm4py.sh makes."""
+"""cluster/c4p_setup.py: the site-file edits cluster/charm4py.sh makes."""
 
 import os
 import sys
@@ -89,27 +89,6 @@ class ProgramsTests(unittest.TestCase):
         self.assertNotIn("/w/charm4py/src/examples", text2)
         self.assertEqual(text2.count(C.MARK), 1)
         self.assertEqual(load(text2).programs["c4p_demo"].directory, "/home/me/demo")
-
-
-class LivevizTests(unittest.TestCase):
-    def write(self, text):
-        d = tempfile.mkdtemp()
-        os.makedirs(os.path.join(d, "charm4py"))
-        path = os.path.join(d, "charm4py", "liveviz.py")
-        with open(path, "w") as f:
-            f.write(text)
-        return path
-
-    def test_states(self):
-        stock = "def f():\n    buffer[a:b] %s\n" % C.LV_OLD
-        path = self.write(stock)
-        self.assertEqual(C.patch_liveviz(path, check_only=True)[0], "needs-patch")
-        with open(path) as f:
-            self.assertEqual(f.read(), stock)                   # --check never edits
-        self.assertEqual(C.patch_liveviz(path)[0], "applied")
-        self.assertEqual(C.patch_liveviz(path)[0], "patched")    # already applied
-        self.assertEqual(C.patch_liveviz(self.write("img = np.add(a, b, dtype=np.uint8)\n"))[0], "not-needed")
-        self.assertEqual(C.patch_liveviz(self.write("x = (a + b) % 256\n"))[0], "unknown")
 
 
 if __name__ == "__main__":

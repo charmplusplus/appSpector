@@ -51,6 +51,65 @@ class ParamsManifestTest(unittest.TestCase):
         self.assertIn("Vorticity:cfdMode:vorticity", flags)
 
 
+class ManifestAndPreviewTest(unittest.TestCase):
+    def test_every_manifest_is_consistent(self):
+        """Presets name real parameters and pass the manifest's own checks."""
+        from appspector.previews import PREVIEWS
+        for prog in ("cfd2d", "pfield", "wave2d"):
+            m = P.find_manifest(prog)
+            self.assertIsNotNone(m, prog)
+            names = {p["name"] for p in m.get("params", [])}
+            for title, preset in m.get("presets", {}).items():
+                self.assertLessEqual(set(preset), names, title)
+                self.assertEqual(P.validate_values(m, dict(P.default_values(m), **preset)), [], title)
+            self.assertIn(m.get("preview"), [None, *PREVIEWS])
+            P.viewer_flags(m)
+
+    def test_pfield_args(self):
+        m = P.find_manifest("pfield")
+        self.assertEqual(P.build_args(m, dict(P.default_values(m), k="16", mode="walk")),
+                         "-k 16 -n 300 -mode walk -w 16 -death 0.02 -hot 3 -period 120 -lb 0")
+
+    def test_cfd2d_preview_click(self):
+        from appspector.previews import Cfd2dBox
+        vals = {"inlet_y0": 0.1, "inlet_y1": 0.3, "outlet_y0": 0.1, "outlet_y1": 0.3}
+        at = lambda x, y: type("E", (), {"x": x, "y": y})()
+        self.assertEqual(Cfd2dBox().click(at(12, 80), vals), {"inlet_y0": 0.4, "inlet_y1": 0.6})
+        self.assertEqual(Cfd2dBox().click(at(150, 80), vals), {})
+        self.assertEqual(Cfd2dBox().click(at(290, 80), {}), {})
+
+
+class FetchAndOutputTest(unittest.TestCase):
+    def test_fetch_site(self):
+        from appspector import launch as L
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(S, "USER_DIR", td):
+            with mock.patch.object(L, "ssh", return_value="[site]\nssh = c\n") as ssh:
+                path = J.fetch_site("my-cluster", "c:/work/$USER/site.ini")
+                ssh.assert_called_once_with("c", "cat /work/$USER/site.ini")
+                self.assertEqual(S.load_site("my-cluster").ssh, "c")
+                self.assertTrue(path.startswith(td))
+                for name, src in (("local", "c:/x.ini"), ("a/b", "c:/x.ini"), ("x", "c"), ("x", ":/x.ini"),
+                                  ("x", "-oProxyCommand=y:/x.ini"), ("x", "c:/x.ini; rm y")):
+                    with self.assertRaises(ValueError):
+                        J.fetch_site(name, src)
+                self.assertEqual(ssh.call_count, 1)
+            with mock.patch.object(L, "ssh", return_value="Welcome to the cluster"):
+                with self.assertRaises(ValueError):
+                    J.fetch_site("other", "c:/x.ini")
+            self.assertEqual(os.listdir(td), ["my-cluster.ini"])
+
+    def test_output_is_passed_on_once(self):
+        from appspector import launch as L
+        polls = ["@@STATE\nPENDING", "loading\n@@STATE\nRUNNING cn1",
+                 "loading\nready\nccs: Server IP = 10.0.0.1, Server port = 1234 $\n@@STATE\nRUNNING cn1"]
+        got = []
+        with mock.patch.object(L, "ssh", side_effect=polls), mock.patch.object(L.time, "sleep"):
+            self.assertEqual(L.wait_for_server("c", "1", "/o", 60, log=lambda t: None, output=got.append),
+                             ("10.0.0.1", 1234, "cn1"))
+        self.assertEqual("".join(got).splitlines(),
+                         ["loading", "ready", "ccs: Server IP = 10.0.0.1, Server port = 1234 $"])
+
+
 class LauncherGuiTest(unittest.TestCase):
     def _make_root(self):
         try:
@@ -139,7 +198,7 @@ class LauncherGuiTest(unittest.TestCase):
         def fake_start(site, spec, log=None):
             return fake_job
 
-        def fake_wait(site, job, log=None):
+        def fake_wait(site, job, log=None, output=None):
             raise RuntimeError("timed out waiting for CCS")
 
         def fake_stop(site, job):
@@ -263,7 +322,7 @@ class LauncherGuiTest(unittest.TestCase):
             calls[0] += 1
             return j1 if calls[0] == 1 else j2
 
-        def fake_wait(site, job, log=None):
+        def fake_wait(site, job, log=None, output=None):
             if job.id == "20001":
                 in_wait_1.set()
                 release_wait_1.wait(timeout=3.0)
@@ -320,6 +379,67 @@ class LauncherGuiTest(unittest.TestCase):
             else:
                 root.destroy()
 
+
+    def test_jobs_window(self):
+        """Lists live jobs only, attaches without touching this window's own
+        job, and stops a job only after asking."""
+        from appspector import gui_windows as W
+        root = self._make_root()
+
+        def job(i, state, site="local"):
+            return J.Job(id=i, site=site, program="pfield", args="", pes=4, port=1234, out="/o",
+                         submitted=time.time(), state=state, key="12" * 16)
+        jobs = [job("1", "up"), job("2", "completed"), job("3", "up"), job("4", "up", "no-such-site")]
+        app = G.AppSpectorGUI(root, initial_site="local", initial_program="pfield")
+        opened, stopped = [], []
+        try:
+            with mock.patch.object(J, "load_jobs", return_value=jobs), \
+                 mock.patch.object(J, "status", side_effect=lambda site, j: "ended" if j.id == "3" else j.state), \
+                 mock.patch.object(J, "connect", return_value=("127.0.0.1", 1240)), \
+                 mock.patch.object(J, "stop", side_effect=lambda site, j: stopped.append(j.id)), \
+                 mock.patch.object(G.subprocess, "Popen", side_effect=lambda cmd: opened.append(cmd)), \
+                 mock.patch.object(W.messagebox, "askyesno", side_effect=[False, True]) as ask:
+                w = W.JobsWindow(app)
+                self._drain_until(root, app, lambda: w.jobs)
+                self.assertEqual(w.tree.get_children(), ("4", "1"))
+                self.assertEqual(w.tree.set("4", "state"), "site file missing")
+                self.assertEqual(str(w.view_btn.cget("state")), "disabled")
+                w.tree.selection_set("1")
+                w.view()
+                self._drain_until(root, app, lambda: opened)
+                self.assertEqual(opened[0][3:7], ["127.0.0.1", "1240", "-k", "12" * 16])
+                self.assertIn("--click-hint", opened[0])
+                self.assertIsNone(app.active_job)
+                self.assertIsNone(app.viewer_proc)
+                w.stop()
+                w.stop()
+                self._drain_until(root, app, lambda: stopped)
+                self.assertEqual((stopped, ask.call_count), (["1"], 2))
+        finally:
+            app._on_close()
+
+    def test_fetch_window_selects_the_new_site(self):
+        from appspector import gui_windows as W
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(S, "USER_DIR", td):
+            root = self._make_root()
+            app = G.AppSpectorGUI(root, initial_site="local", initial_program="pfield")
+            try:
+                w = W.FetchSiteWindow(app)
+                for k, v in (("name", "tc"), ("ssh", "c"), ("path", "/x/site.ini")):
+                    w.vars[k].set(v)
+                with mock.patch.object(J.L, "ssh", side_effect=J.L.LaunchError("no route")):
+                    w.fetch()
+                    self._drain_until(root, app, lambda: "no route" in w.note.get())
+                self.assertEqual(app.site.name, "local")
+                text = "[site]\nscheduler = slurm\nssh = c\nwork = /w\n[programs]\npfield = /p | ./pfield {args}\n"
+                with mock.patch.object(J.L, "ssh", return_value=text):
+                    w.fetch()
+                    self._drain_until(root, app, lambda: app.site.name == "tc")
+                self.assertIn("tc", app.site_box.cget("values"))
+                self.assertEqual(app.prog_var.get(), "pfield")
+                self.assertFalse(w.win.winfo_exists())
+            finally:
+                app._on_close()
 
 if __name__ == "__main__":
     unittest.main()

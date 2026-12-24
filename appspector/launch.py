@@ -127,8 +127,10 @@ def submit(site, sbatch):
     return job
 
 
-def wait_for_server(site, job, out_path, wait_secs, log=print):
-    """Poll until the job output has the CCS line; returns (ip, port, node)."""
+def wait_for_server(site, job, out_path, wait_secs, log=print, output=None):
+    """Poll until the job output has the CCS line; returns (ip, port, node).
+    output, if given, is called with what the job printed since the last poll."""
+    seen = 0
     t0 = time.time()
     failures = 0
     while time.time() - t0 < wait_secs:
@@ -148,6 +150,9 @@ def wait_for_server(site, job, out_path, wait_secs, log=print):
             continue
         body, _, state = text.partition("@@STATE")
         state = state.strip()
+        if output and len(body) > seen:
+            output(body[seen:])
+            seen = len(body)
         try:
             ip, port = parse_server_line(body)
             node = state.split()[-1] if state else ip

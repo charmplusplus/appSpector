@@ -373,6 +373,23 @@ options (`--size`, `--click-hint`, `--action`) when opening the viewer.
 Programs without `params.json` work as before via the free-text **Extra
 args** box.
 
+`cfd2d`, `pfield` and `wave2d` come with manifests. A preview is a small
+class in `appspector/previews.py`; a manifest selects one by name with its
+`preview` key.
+
+While a job is queued or starting, the Log box shows what it prints.
+
+**Jobs ...** lists the live jobs started from this computer, from any
+launcher window, the shell or a script. For the selected job, **Open
+Viewer** connects to it, **Show Log** copies the last lines of its output
+to the Log box, and **Stop Job ...** cancels it after asking. Closing the
+launcher does not stop a job you only opened from this list. One cluster
+connection is open at a time, so viewing a job on another node closes the
+connection of the job viewed before.
+
+**Add ...** beside the Site list copies the `site.ini` that
+`cluster/setup.sh` wrote on a cluster, as `site fetch` does in the shell.
+
 ### Running a batch script you wrote yourself
 
 `appspector.launch` runs a batch script that you wrote, outside the shell:

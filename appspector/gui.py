@@ -26,6 +26,8 @@ from . import jobs as J
 from . import launch as L
 from . import params as P
 from . import sites as S
+from .gui_windows import FetchSiteWindow, JobsWindow
+from .previews import PREVIEWS
 
 _WALLTIME_RE = re.compile(r"^(?:\d+-)?\d+(?::\d{1,2}){0,2}$")
 
@@ -71,7 +73,7 @@ class AppSpectorGUI:
         self.manifest = None
         self.param_vars = {}        # name -> tk.Variable
         self.param_labels = {}      # name -> value readout ttk.Label
-        self.preview_canvas = None
+        self.preview = self.preview_canvas = None
         self.active_job = None
         self.active_site = None
         self.viewer_proc = None
@@ -92,7 +94,8 @@ class AppSpectorGUI:
         self.site_var = tk.StringVar(value=self.site.name)
         self.site_box = ttk.Combobox(top, textvariable=self.site_var, values=site_names,
                                      state="readonly", width=14)
-        self.site_box.pack(side=tk.LEFT, padx=(4, 12))
+        self.site_box.pack(side=tk.LEFT, padx=(4, 2))
+        ttk.Button(top, text="Add ...", width=6, command=lambda: FetchSiteWindow(self)).pack(side=tk.LEFT, padx=(0, 12))
         self.site_box.bind("<<ComboboxSelected>>", lambda _e: self._on_site_change())
 
         ttk.Label(top, text="Program:").pack(side=tk.LEFT)
@@ -139,7 +142,7 @@ class AppSpectorGUI:
         self.params_frame = ttk.LabelFrame(mid, text="Parameters", padding=8)
         self.params_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
-        self.preview_frame = ttk.LabelFrame(mid, text="Geometry Preview (click walls to move apertures)", padding=8)
+        self.preview_frame = ttk.LabelFrame(mid, text="Preview", padding=8)
         self.preview_frame.pack(side=tk.RIGHT, fill=tk.BOTH, padx=(10, 0))
 
         # -- CLI preview + Extra args -----------------------------------------
@@ -167,6 +170,7 @@ class AppSpectorGUI:
         self.view_btn.pack(side=tk.LEFT, padx=(0, 8))
         self.stop_btn = ttk.Button(btns, text="Stop Job", command=self._on_stop, state="disabled")
         self.stop_btn.pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(btns, text="Jobs ...", command=lambda: JobsWindow(self)).pack(side=tk.LEFT, padx=(0, 8))
         self.status_var = tk.StringVar(value="Ready.")
         ttk.Label(btns, textvariable=self.status_var).pack(side=tk.LEFT, padx=10)
         ttk.Button(btns, text="Quit", command=self._on_close).pack(side=tk.RIGHT)
@@ -197,6 +201,14 @@ class AppSpectorGUI:
     # -- Logging & thread-safe UI pump ----------------------------------------
     def _log(self, text):
         self.ui_q.put(("log", text))
+
+    def _log_output(self, text):
+        """What the job has printed since the last look, while waiting for it."""
+        lines = [ln for ln in text.splitlines() if ln.strip() and "PMIX ERROR" not in ln]
+        if len(lines) > 40:
+            lines[:-40] = ["(%d earlier lines)" % (len(lines) - 40)]
+        if lines:
+            self._log("\n".join("  | " + ln for ln in lines))
 
     def _set_status(self, text, gen=None):
         self.ui_q.put(("status", (gen, text)))
@@ -282,6 +294,9 @@ class AppSpectorGUI:
                     self.launch_btn.configure(state="normal")
                     self.view_btn.configure(state="disabled")
                     self.stop_btn.configure(state="disabled")
+                elif kind == "call":        # from the secondary windows
+                    if not self._closing:
+                        payload()
                 elif kind == "finish_close":
                     self._finish_destroy()
                     return
@@ -290,6 +305,13 @@ class AppSpectorGUI:
         self.drain_id = self.root.after(100, self._drain_ui)
 
     # -- Site / program / preset changes --------------------------------------
+    def select_site(self, name):
+        """Show a site whose file has just been added or replaced."""
+        self.site_map = S.site_files()
+        self.site_box.configure(values=sorted(self.site_map))
+        self.site_var.set(name)
+        self._on_site_change()
+
     def _on_site_change(self, preferred_program=""):
         name = self.site_var.get()
         self.site = S.load_site(name)
@@ -360,8 +382,9 @@ class AppSpectorGUI:
         self.preview_canvas = None
 
         if not self.manifest or not self.manifest.get("params"):
-            ttk.Label(self.params_frame, text="No params.json for this program.\nUse 'Extra args' below.").pack(
-                anchor="w", padx=4, pady=4)
+            self.params_frame.configure(text="Parameters - %s" % (self.manifest or {}).get("title", self.prog_var.get()))
+            ttk.Label(self.params_frame, text="This program takes no parameters." if self.manifest else
+                      "No params.json for this program.\nUse 'Extra args' below.").pack(anchor="w", padx=4, pady=4)
             self.preview_frame.pack_forget()
             return
 
@@ -405,19 +428,20 @@ class AppSpectorGUI:
             self.param_vars[name] = var
             var.trace_add("write", lambda *_a, n=name: self._on_param_edited(n))
 
-        if self.manifest.get("preview") == "cfd2d_box":
-            self.preview_frame.pack(side=tk.RIGHT, fill=tk.BOTH, padx=(10, 0))
-            self.preview_canvas = tk.Canvas(self.preview_frame, width=300, height=160,
-                                            bg="#0e1828", highlightthickness=1, highlightbackground="#4a586e")
-            self.preview_canvas.pack(pady=(4, 4))
-            self.preview_canvas.bind("<Button-1>", self._on_preview_click)
-            ttk.Label(self.preview_frame,
-                      text="Green = left inlet, Orange = right outlet,\nGrey = bottom obstacle.\n"
-                           "Click left/right wall here (or live!) to snap.",
-                      justify="center", font=("", 9)).pack()
-            self._redraw_preview()
-        else:
+        kind = PREVIEWS.get(self.manifest.get("preview"))
+        if kind is None:
             self.preview_frame.pack_forget()
+            return
+        self.preview = kind()
+        self.preview_frame.configure(text=self.preview.title)
+        self.preview_frame.pack(side=tk.RIGHT, fill=tk.BOTH, padx=(10, 0))
+        self.preview_canvas = tk.Canvas(self.preview_frame, width=self.preview.size[0], height=self.preview.size[1],
+                                        bg="#0e1828", highlightthickness=1, highlightbackground="#4a586e")
+        self.preview_canvas.pack(pady=(4, 4))
+        self.preview_canvas.bind("<Button-1>", self._on_preview_click)
+        if self.preview.hint:
+            ttk.Label(self.preview_frame, text=self.preview.hint, justify="center", font=("", 9)).pack()
+        self._redraw_preview()
 
     def _current_values(self):
         vals = {}
@@ -451,66 +475,15 @@ class AppSpectorGUI:
             args_str = self.extra_args_var.get()
         self.args_preview_var.set(args_str)
 
-    # -- Interactive 2D tank preview (for cfd2d_box) --------------------------
+    # -- Pre-launch preview (previews.py) -------------------------------------
     def _redraw_preview(self):
-        c = self.preview_canvas
-        if c is None:
-            return
-        c.delete("all")
-        W, H = 300, 160
-        pad = 10
-        x0, y0, x1, y1 = pad, pad, W - pad, H - pad
-        bw, bh = x1 - x0, y1 - y0
-        vals = self._current_values()
-
-        def fget(k, d):
-            try:
-                return float(vals.get(k, d))
-            except (TypeError, ValueError):
-                return d
-
-        # Tank interior & faint tile grid
-        c.create_rectangle(x0, y0, x1, y1, fill="#10243d", outline="#707885", width=2)
-        tx = max(1, min(64, int(round(fget("tx", 8)))))
-        ty = max(1, min(32, int(round(fget("ty", 4)))))
-        for i in range(1, tx):
-            xx = x0 + bw * i / tx
-            c.create_line(xx, y0, xx, y1, fill="#1b3554")
-        for j in range(1, ty):
-            yy = y0 + bh * j / ty
-            c.create_line(x0, yy, x1, yy, fill="#1b3554")
-
-        # Bottom-wall obstacle
-        ox0 = x0 + bw * max(0.0, min(1.0, fget("obs_x0", 0.25)))
-        ox1 = x0 + bw * max(0.0, min(1.0, fget("obs_x1", 0.32)))
-        oh = bh * max(0.0, min(0.95, fget("obs_h", 0.46)))
-        if ox1 > ox0 and oh > 0:
-            c.create_rectangle(ox0, y1 - oh, ox1, y1, fill="#404854", outline="#b4c0cf", width=1)
-
-        # Left inlet (green) & right outlet (orange)
-        iy0 = y1 - bh * max(0.0, min(1.0, fget("inlet_y0", 0.08)))
-        iy1 = y1 - bh * max(0.0, min(1.0, fget("inlet_y1", 0.36)))
-        c.create_rectangle(x0 - 3, iy1, x0 + 4, iy0, fill="#3ceb6e", outline="")
-
-        oy0 = y1 - bh * max(0.0, min(1.0, fget("outlet_y0", 0.08)))
-        oy1 = y1 - bh * max(0.0, min(1.0, fget("outlet_y1", 0.34)))
-        c.create_rectangle(x1 - 4, oy1, x1 + 3, oy0, fill="#fa8c32", outline="")
+        if self.preview_canvas is not None:
+            self.preview_canvas.delete("all")
+            self.preview.draw(self.preview_canvas, self._current_values())
 
     def _on_preview_click(self, event):
-        W, H, pad = 300, 160, 10
-        fx = (event.x - pad) / float(W - 2 * pad)
-        fy_phys = 1.0 - (event.y - pad) / float(H - 2 * pad)
-        fy_phys = max(0.02, min(0.98, fy_phys))
-        if fx < 0.25 and "inlet_y0" in self.param_vars and "inlet_y1" in self.param_vars:
-            w = max(0.06, float(self.param_vars["inlet_y1"].get()) - float(self.param_vars["inlet_y0"].get()))
-            y0 = max(0.02, min(0.98 - w, fy_phys - w / 2.0))
-            self.param_vars["inlet_y0"].set(round(y0, 2))
-            self.param_vars["inlet_y1"].set(round(y0 + w, 2))
-        elif fx > 0.75 and "outlet_y0" in self.param_vars and "outlet_y1" in self.param_vars:
-            w = max(0.06, float(self.param_vars["outlet_y1"].get()) - float(self.param_vars["outlet_y0"].get()))
-            y0 = max(0.02, min(0.98 - w, fy_phys - w / 2.0))
-            self.param_vars["outlet_y0"].set(round(y0, 2))
-            self.param_vars["outlet_y1"].set(round(y0 + w, 2))
+        for name, value in self.preview.click(event, self._current_values()).items():
+            self.param_vars[name].set(value)
 
     # -- Job submission, viewer spawn & cleanup -------------------------------
     def _build_spec(self):
@@ -600,7 +573,7 @@ class AppSpectorGUI:
                     return
                 self.ui_q.put(("job_started", (gen, site, job)))
                 self._set_status("Waiting for CCS on %s (%s) ..." % (site.name, job.id), gen=gen)
-                J.wait_until_up(site, job, log=self._log)
+                J.wait_until_up(site, job, log=self._log, output=self._log_output)
                 if cancel_ev.is_set():
                     self._log("Cancelling job %s ..." % job.id)
                     self._stop_job_once(site, job)
@@ -629,18 +602,26 @@ class AppSpectorGUI:
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _launch_viewer_process(self, host, port, job):
-        self._kill_viewer()
+    def _viewer_command(self, host, port, job, manifest, jpeg):
         cmd = [sys.executable, "-m", "appspector.viewer", host, str(port)]
         if job.key:
             cmd += ["-k", job.key]
-        if self.jpeg_var.get():
+        if jpeg:
             cmd += ["--jpeg"]
         if job.viewer_args:
             cmd += shlex.split(job.viewer_args)
-        cmd += P.viewer_flags(self.manifest)
-        self._log("Opening viewer: " + " ".join(cmd[:6]) + " ...")
-        self.viewer_proc = subprocess.Popen(cmd)
+        return cmd + P.viewer_flags(manifest)
+
+    def _launch_viewer_process(self, host, port, job):
+        self._kill_viewer()
+        self._log("Opening viewer on %s:%d ..." % (host, port))
+        self.viewer_proc = subprocess.Popen(self._viewer_command(host, port, job, self.manifest, self.jpeg_var.get()))
+
+    def open_attached_viewer(self, host, port, job, manifest):
+        """A viewer on a job from the Jobs window. It belongs to that job,
+        not to this window's launch: closing the launcher leaves both alone."""
+        self._log("Opening viewer on %s (%s:%d) ..." % (job.id, host, port))
+        subprocess.Popen(self._viewer_command(host, port, job, manifest, job.site != "local"))
 
     def _open_viewer_for_active(self):
         if not self.active_job or not self.active_site or self._closing:

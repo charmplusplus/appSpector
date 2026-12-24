@@ -511,12 +511,13 @@ def _stop_local(pid, grace=3.0):
     while time.time() - t0 < grace:
         reap()
         if not alive():
-            reap()          # it may have exited between the two calls above
-            return
+            break
         time.sleep(0.1)
-    send(signal.SIGKILL)
+    else:
+        send(signal.SIGKILL)
+    # the group can be gone a moment before its leader can be collected
     t0 = time.time()
-    while alive() and time.time() - t0 < 1.0:
+    while (alive() or _pid_alive(pid)) and time.time() - t0 < 1.0:
         reap()
         time.sleep(0.05)
 

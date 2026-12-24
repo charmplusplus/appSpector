@@ -445,8 +445,8 @@ class ObjLoadTests(unittest.TestCase):
         finally:
             srv.close()
 
-    # A reply written by charm4py.loadfmt.encode_objloads (charm4py branch
-    # charm4py 2): PE 0 with array 3 element (5,), group 7 and the mainchare;
+    # A reply written by charm4py.loadfmt.encode_objloads
+    # (charm4py 2): PE 0 with array 3 element (5,), group 7 and the mainchare;
     # PE 1 with array 3 element (2, 3).
     C4P_OBJLOADS = bytes.fromhex(
         "02000000000000000000000000005940000000000000244000000000000010400300000005000000"

@@ -17,6 +17,11 @@ from appspector import params as P
 from appspector import sites as S
 
 
+# Never the user's own records. Not restored: a window's background refresh can
+# still be running, and recording, after the test that started it has ended.
+J.JOBS_FILE = os.path.join(tempfile.mkdtemp(), "jobs.json")
+
+
 class ParamsManifestTest(unittest.TestCase):
     def test_find_cfd2d_manifest(self):
         m = P.find_manifest("cfd2d")

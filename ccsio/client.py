@@ -24,6 +24,11 @@ class CcsTimeout(CcsError):
     never answers it."""
 
 
+class CcsAuthError(CcsError):
+    """The server refused our key, or proved to hold a different one: a
+    mistyped key, or another job now answering on this port."""
+
+
 def _recv_exactly(sock, n, first=False):
     """n bytes from sock; first marks the read that starts a reply, so a
     close before any byte of it raises CcsNoReply."""
@@ -67,7 +72,7 @@ class Pending:
             if self._key is not None:
                 given = _recv_exactly(self._sock, P.HASH_LEN, first=True)
                 if given != P.auth_hash(self._key, self._reply_salt):
-                    raise CcsError("server's key does not match ours (reply)")
+                    raise CcsAuthError("server's key does not match ours (reply)")
             (n,) = struct.unpack("!i", _recv_exactly(self._sock, 4, first=self._key is None))
             if n < 0:
                 raise CcsError("negative reply length %d" % n)
@@ -120,6 +125,7 @@ class Server:
         self.key = bytes(key) if key is not None else None
         self.level = 0
         self._ident = threading.local()     # per thread: client_id, client_salt
+        self._authenticated = False         # the server has accepted our key at least once
         self.node_sizes = []
         if connect:
             self.connect()
@@ -170,17 +176,20 @@ class Server:
                          + struct.pack("!I", s1))
             try:
                 (s2,) = struct.unpack("!I", _recv_exactly(sock, 4))
-            except CcsError:
+            except CcsError as e:
+                if self._authenticated:     # it did before: the job or its forward went away
+                    raise CcsNoReply("connection closed before the authentication reply (%s)" % e)
                 raise CcsError("server does not use authentication")
             sock.sendall(P.auth_hash(self.key, s2))
             try:
                 reply = _recv_exactly(sock, P.HASH_LEN + 8)
             except CcsError:
-                raise CcsError("server does not accept our key")
+                raise CcsAuthError("server does not accept our key")
             if reply[:P.HASH_LEN] != P.auth_hash(self.key, s1):
-                raise CcsError("server's key does not match ours")
+                raise CcsAuthError("server's key does not match ours")
             self._ident.client_id, self._ident.client_salt = struct.unpack(
                 "!iI", reply[P.HASH_LEN:])
+            self._authenticated = True
         finally:
             sock.close()
 

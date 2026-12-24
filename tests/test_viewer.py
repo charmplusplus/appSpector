@@ -8,7 +8,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
-from fake_server import FakeCcsServer
+from fake_server import HANG, FakeCcsServer
 from ccsio import perf
 
 try:
@@ -397,3 +397,118 @@ class JpegImageTest(unittest.TestCase):
         self.assertEqual(V.jpeg_quality("40"), 40)
         with self.assertRaises(argparse.ArgumentTypeError):
             V.jpeg_quality("0")
+
+
+@unittest.skipUnless(HAVE_TK, "no Tk display")
+class JobGoneTests(unittest.TestCase):
+    """The viewer stops polling when its job is gone or another job has
+    taken over the port, and Reconnect starts it again."""
+    KEY, OTHER = "12" * 16, "34" * 16
+
+    def setUp(self):
+        from appspector import viewer as V
+        from ccsio import protocol as P
+        self.V, self.P = V, P
+        self.saved = V.GONE_SECONDS
+        V.GONE_SECONDS = 0.5
+        self.srv = FakeCcsServer(node_sizes=(2,), key=P.parse_key(self.KEY))
+        self.srv.register("lvConfig", lambda pe, d: struct.pack("!iiii", 1, 1, 1, 0))
+        self.srv.register("lvImage", lambda pe, d: bytes(3 * struct.unpack("!i", d[8:12])[0]
+                                                         * struct.unpack("!i", d[12:16])[0]))
+        self.srv.register("LBObjLoads", lambda pe, d: struct.pack("<i", 0))
+        self.root = tk.Tk()
+        self.root.withdraw()
+
+    def tearDown(self):
+        self.v.close()
+        self.srv.close()
+        self.V.GONE_SECONDS = self.saved
+
+    def start(self, **kw):
+        a = dict(host="127.0.0.1", port=self.srv.port, key=self.KEY, size=(60, 40), image_ms=30, perf_ms=30,
+                 fixed_rate=True, sts=None, no_image=False, no_perf=False, timeout=5.0, pane="objects",
+                 inject="pfieldInject", inject_count=1, inject_sigma=0.03, balance="pfieldBalance")
+        a.update(kw)
+        self.v = self.V.Viewer(self.root, argparse.Namespace(**a))
+
+    def until(self, cond, secs=10.0):
+        end = time.time() + secs
+        while time.time() < end and not cond():
+            self.root.update()
+            time.sleep(0.01)
+        self.assertTrue(cond(), self.v.status.get())
+
+    def spin(self, secs):
+        end = time.time() + secs
+        while time.time() < end:
+            self.root.update()
+            time.sleep(0.01)
+
+    def replace_job(self, key):
+        self.srv.key = self.P.parse_key(key)
+        self.srv._clients = []
+
+    def quiet(self):
+        """No poller is left talking to the port."""
+        for p in (self.v.image_poller, self.v.perf_poller):
+            if p is not None:
+                p.join(timeout=5)
+                self.assertFalse(p.is_alive())
+
+    def test_another_job_on_the_port(self):
+        self.start()
+        self.until(lambda: self.v.frames >= 2 and self.v.intervals >= 1)
+        self.replace_job(self.OTHER)
+        self.until(lambda: self.v.stopped)
+        self.assertIn("another job answers on port %d" % self.srv.port, self.v.status.get())
+        self.quiet()
+
+    def test_job_gone_without_image_pane(self):
+        self.start(no_image=True)
+        self.until(lambda: self.v.intervals >= 2)
+        self.srv.close()
+        self.until(lambda: self.v.stopped)
+        self.assertIn("the job is gone", self.v.status.get())
+        self.assertTrue(self.v.has_objects)         # the handler is not reported as missing
+        self.quiet()
+
+    def test_reconnect(self):
+        self.start()
+        self.until(lambda: self.v.frames >= 1 and self.v.intervals >= 1)
+        self.replace_job(self.OTHER)
+        self.until(lambda: self.v.stopped)
+        self.assertEqual(self.v.reconnect_button.winfo_manager(), "pack")
+        self.replace_job(self.KEY)
+        frames, intervals = self.v.frames, self.v.intervals
+        self.v.reconnect()
+        self.until(lambda: self.v.frames > frames and self.v.intervals > intervals)
+        self.assertFalse(self.v.stopped)
+        self.assertEqual(self.v.reconnect_button.winfo_manager(), "")
+
+    def test_short_outage_and_slow_job_do_not_stop_it(self):
+        self.V.GONE_SECONDS = 30.0
+        self.start()
+        self.until(lambda: self.v.frames >= 1 and self.v.intervals >= 1)
+        image = self.srv.handlers["lvImage"]
+        self.srv.register("lvImage", lambda pe, d: None)        # dropped connections
+        self.spin(0.5)
+        self.assertFalse(self.v.stopped)
+        self.V.GONE_SECONDS = 0.2
+        self.v.args.timeout = 0.1
+        for h in ("lvImage", "LBObjLoads"):
+            self.srv.register(h, lambda pe, d: HANG)            # a job too busy to answer
+        self.until(lambda: "timed out" in self.v.status.get())
+        self.spin(1.0)
+        self.assertFalse(self.v.stopped)
+        self.v.args.timeout = 5.0
+        self.srv.register("lvImage", image)
+        self.srv.register("LBObjLoads", lambda pe, d: struct.pack("<i", 0))
+        n = self.v.frames
+        self.until(lambda: self.v.frames > n)
+
+    def test_failed_first_connection_offers_reconnect(self):
+        self.srv.key = None
+        self.start()
+        self.until(lambda: self.v.status.get().startswith("error:"))
+        self.assertIn("port forward is gone", self.v.status.get())
+        self.assertEqual(self.v.reconnect_button.winfo_manager(), "pack")

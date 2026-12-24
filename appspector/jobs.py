@@ -328,15 +328,41 @@ def _port_free(port):
             return False
 
 
+def _answers(job, local_port, timeout=10.0):
+    """True when this job's CCS server answers on the local port and takes
+    the job's key."""
+    import ccsio
+    try:
+        ccsio.Server("127.0.0.1", local_port, key=job.key or None, timeout=timeout)
+        return True
+    except ccsio.CcsError:
+        return False
+
+
 def connect(site, job, local_port=None):
     """Make the job's CCS port reachable; returns (host, port) for ccsio.
     The forward's local port is the job's port unless something on this
     machine already listens there (a local job, another forward), in which
-    case the next free port above it is used."""
+    case the next free port above it is used. A registered forward to this
+    job that still works is used as it is, so a second client (the viewer
+    next to a Python session, say) does not cut off the first; one that no
+    longer works is replaced on the same local port."""
     if site.scheduler == "local":
         return "127.0.0.1", job.port
     if not job.node:
         raise L.LaunchError("job %s is %s and has no node yet; nothing to connect to" % (job.id, job.state))
+    spec = L.forward_current()
+    port, _, target = spec.partition(":")
+    if target == "%s:%d" % (job.node, job.port) and local_port in (None, int(port)):
+        local_port = int(port)
+        if _answers(job, local_port):
+            job.forward = spec
+            record(job)
+            return "127.0.0.1", local_port
+        L.forward_cancel(site.ssh)
+        t0 = time.time()
+        while not _port_free(local_port) and time.time() - t0 < 2.0:
+            time.sleep(0.05)
     local_port = local_port or job.port
     while not _port_free(local_port) and local_port < job.port + 100:
         local_port += 1
@@ -355,8 +381,11 @@ def server(site, job, **kw):
 
 
 def disconnect(site, job):
+    """Cancel the job's forward, if it is still the registered one (a later
+    connect for another job has replaced it otherwise, and that one stays)."""
     if site.scheduler != "local" and job.forward:
-        L.forward_cancel(site.ssh)
+        if L.forward_current() == job.forward:
+            L.forward_cancel(site.ssh)
         job.forward = ""
         record(job)
 

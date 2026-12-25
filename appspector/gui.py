@@ -129,7 +129,10 @@ class AppSpectorGUI:
                             ("Walltime:", self.wall_var, 9),
                             ("Port:", self.port_var, 6)):
             ttk.Label(res, text=lbl).pack(side=tk.LEFT, padx=(4, 2))
-            self._make_entry(res, textvariable=var, width=w).pack(side=tk.LEFT, padx=(0, 8))
+            ent = self._make_entry(res, textvariable=var, width=w)
+            ent.pack(side=tk.LEFT, padx=(0, 8))
+            if var is self.ppn_var:
+                self.ppn_entry = ent
 
         ttk.Checkbutton(res, text="JPEG", variable=self.jpeg_var).pack(side=tk.LEFT, padx=4)
         ttk.Checkbutton(res, text="Auth", variable=self.auth_var).pack(side=tk.LEFT, padx=4)
@@ -340,6 +343,11 @@ class AppSpectorGUI:
         prog_name = self.prog_var.get()
         prog = self.site.programs.get(prog_name)
         pdir = prog.directory if prog else ""
+        # charm4py programs (procs=pes) run one process per PE: the count follows the PEs
+        follow = prog is not None and prog.one_pe_per_process()
+        if follow != (self.ppn_var.get() == "auto"):
+            self.ppn_var.set("auto" if follow else str(self.site.default_procs_per_node))
+        self.ppn_entry.configure(state="disabled" if follow else "normal")
         self.manifest = P.find_manifest(prog_name, pdir)
         self._rebuild_params_ui()
         presets = list(self.manifest.get("presets", {}).keys()) if self.manifest else []
@@ -493,10 +501,11 @@ class AppSpectorGUI:
             raise ValueError("; ".join(errs))
         pes = int(self.pes_var.get())
         nodes = int(self.nodes_var.get())
-        ppn = int(self.ppn_var.get())
+        ppn = self.ppn_var.get()
+        ppn = 0 if ppn == "auto" else int(ppn)          # 0: JobSpec makes it PEs/nodes
         port = int(self.port_var.get())
         walltime = self.wall_var.get().strip()
-        if pes < 1 or nodes < 1 or ppn < 1:
+        if pes < 1 or nodes < 1 or (ppn < 1 and self.ppn_var.get() != "auto"):
             raise ValueError("nodes, procs/node, and PEs must be >= 1")
         if not (1 <= port <= 65535):
             raise ValueError("port must be in 1..65535")

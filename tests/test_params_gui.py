@@ -424,6 +424,26 @@ class LauncherGuiTest(unittest.TestCase):
         finally:
             app._on_close()
 
+    def test_one_process_per_pe_program(self):
+        """procs=pes programs: Procs/node is 'auto' and follows the PEs."""
+        site = S.load_site("local")
+        site.default_procs_per_node = 2
+        site.programs["c4p"] = S.Program("c4p", "/x", "python c4p.py {args}", "", "procs=pes")
+        root = self._make_root()
+        with mock.patch.object(S, "load_site", return_value=site):
+            app = G.AppSpectorGUI(root, initial_site="local", initial_program="c4p")
+        try:
+            self.assertEqual((app.ppn_var.get(), str(app.ppn_entry.cget("state"))), ("auto", "disabled"))
+            app.pes_var.set("4")
+            spec = app._build_spec()
+            self.assertEqual(spec.procs_per_node, 0)
+            self.assertEqual(spec.resolve(site, "s")[2]["procs"], 4)
+            app.prog_var.set("pfield")
+            app._on_program_change()
+            self.assertEqual((app.ppn_var.get(), str(app.ppn_entry.cget("state"))), ("2", "normal"))
+        finally:
+            app._on_close()
+
     def test_fetch_window_selects_the_new_site(self):
         from appspector import gui_windows as W
         with tempfile.TemporaryDirectory() as td, mock.patch.object(S, "USER_DIR", td):

@@ -1,0 +1,5 @@
+# trace files, when charm4py was built with tracing
+*.log.gz
+*.sts
+*.sum
+*.projrc

@@ -34,7 +34,7 @@ def main(argv=None):
     ap.add_argument("-x", "--hex", action="store_true", help="hex dump the reply")
     ap.add_argument("-i", "--info", action="store_true",
                     help="only print the PE layout, send no request")
-    a = ap.parse_args(argv)
+    a = ap.parse_intermixed_args(argv)     # options may stand between HOST PORT and HANDLER
 
     if a.from_log:
         with open(a.from_log) as f:

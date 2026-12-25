@@ -263,7 +263,7 @@ appspector> quit                                # the job keeps running; 'stop' 
 | `status [ID]` | refresh and show a job's state |
 | `log [ID]` | the last lines of the job's output |
 | `attach ID` | make a recorded job current, and wait for it if it is not up yet |
-| `view [ID] [-- VIEWER-ARGS]` | open the viewer on the job (registers the port forward first) |
+| `view [ID] [-- VIEWER-ARGS]` | open the viewer on the job (registers the port forward first, or shares the one already in place for this job) |
 | `stop [ID]` | cancel the job and its forward |
 | `quit` | leave the shell; running jobs keep running |
 
@@ -501,14 +501,16 @@ returns the entry-method names).
 | Message | Meaning |
 |---|---|
 | `connected: N PE(s) on M node(s); liveViz color, push; K entry names` | the viewer reached the job; it lists what it found |
-| `error: ...` | the first connection failed: wrong host or port, the forward is not up, or a wrong or missing key |
+| `error: ...` | the first connection failed: wrong host or port, the forward is not up, or a wrong or missing key. The Reconnect button tries again |
 | `frame N  WxH  T ms/request, every P ms` | images are arriving; T is the time the last image request took, P the time from one request to the next (`--image-ms`, or more while requests are slow) |
 | `frame ...  JPEG qQ S KB` | the same with `--jpeg`: quality Q, S KB for the last image |
 | `frame ...  raw (JPEG try K of 3 failed)` | with `--jpeg`, the last JPEG request got no JPEG back, so this frame is raw; a hiccup of the forward, or the start of the case below |
 | `JPEG off: the job's liveViz cannot send JPEG ...` (held a few seconds), then `frame ...  raw (job has no JPEG)` | `--jpeg` was given but three JPEG requests in a row got none: the program's Charm++ has no libjpeg; images are raw |
 | `JPEG off: 3 JPEG requests in a row got no reply within T s ...`, then `frame ...  raw (JPEG timed out)` | `--jpeg` was given but no JPEG image came back in time: a stuck job or forward, or a link much slower for JPEG than for raw images. Start the viewer again to retry `--jpeg` |
 | `frame ...  raw (no Pillow for JPEG)`, after `...; JPEG off: Pillow is not installed, raw images` | `--jpeg` was given but Pillow is not installed on the laptop (`pip install Pillow`) |
-| `image: the job is gone (...)` or `perf: the job is gone (...)` | the connection was refused, closed or lost: the program ended or was stopped |
+| `image: the job is gone (...)` or `perf: the job is gone (...)` | the connection was refused, closed or lost: the program ended or was stopped, or its forward is down. The viewer keeps trying for 30 seconds |
+| `stopped: the job is gone, no reply for T s (...)` | nothing answered for 30 seconds, so the viewer stopped asking. If the job is still running and only the forward was lost, restore the forward and press Reconnect. A job that is merely slow (requests time out) does not lead here |
+| `stopped: another job answers on port N now (...)` | the job ended and another one, with another key, has its port: close this window |
 | `image: ...` or `perf: ...` with another error | a request failed for another reason, shown in full |
 | `'over time' pane off: the program has no CkPerfSumDetail handler (link it with -tracemode utilization)` | the over-time button is greyed out |
 | `'by PE' and 'PE grid' panes off: the program has neither CkPerfObjLoads (-tracemode utilization) nor LBObjLoads (older Charm++)` | those buttons are greyed out; when several panes go off at once, their messages share one line, separated by `;` |
@@ -703,8 +705,10 @@ Give the viewer your handler names in the program entry's third field
 - `~/.appspector/jobs.json`: the record of the last 50 jobs (site, job id,
   node, port, state, output file and key), so a later shell can `attach`
   and `view`. It holds the job keys, so it is mode 600.
-- `~/.appspector-forward`: the port forward currently registered, so the
-  next `view` or `stop` can remove it.
+- `~/.appspector-forward`: the port forward currently registered. There is
+  one at a time: `view` on the same job shares it (as does a script that
+  calls `jobs.connect`), connecting to another job replaces it, and `stop`
+  on its job removes it.
 - `runs/` in the repository: output (`<program>-<stamp>.out`) and key
   files of jobs on the `local` site.
 

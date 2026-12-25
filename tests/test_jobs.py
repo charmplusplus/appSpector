@@ -5,8 +5,11 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+sys.path.insert(0, os.path.dirname(__file__))
+
 from appspector import jobs as J
 from appspector import sites as S
+from ccsio import parse_key
 
 SITE_INI = """[site]
 scheduler = slurm
@@ -277,6 +280,78 @@ class AuthTests(unittest.TestCase):
             self.assertNotIn("-k", calls[2])
         finally:
             J.connect, subprocess.Popen = saved
+
+
+class ForwardTests(unittest.TestCase):
+    """connect() keeps a forward that works, so two clients can share it."""
+
+    def setUp(self):
+        from fake_server import FakeCcsServer
+        tmp = tempfile.mkdtemp()
+        path = os.path.join(tmp, "cluster.ini")
+        with open(path, "w") as f:
+            f.write(SITE_INI)
+        self.site = S.load_site(path)
+        self.saved = (J.JOBS_FILE, J.L.FWD_FILE, J.L.forward_add, J.L.forward_cancel, J._port_free)
+        J.JOBS_FILE = os.path.join(tmp, "jobs.json")
+        J.L.FWD_FILE = os.path.join(tmp, "forward")
+        self.key = "12" * 16
+        self.srv = FakeCcsServer(key=parse_key(self.key))     # stands for the forward's local end
+        self.added, self.cancelled = [], []
+
+        def add(site, local_port, node, remote_port):
+            spec = "%d:%s:%d" % (local_port, node, remote_port)
+            self.added.append(spec)
+            self.register(spec)
+            return spec
+
+        def cancel(site):
+            self.cancelled.append(J.L.forward_current())
+            os.unlink(J.L.FWD_FILE)
+        J.L.forward_add, J.L.forward_cancel = add, cancel
+
+    def tearDown(self):
+        J.JOBS_FILE, J.L.FWD_FILE, J.L.forward_add, J.L.forward_cancel, J._port_free = self.saved
+        self.srv.close()
+
+    def register(self, spec):
+        with open(J.L.FWD_FILE, "w") as f:
+            f.write(spec + " pid=1")
+
+    def job(self, id="7", node="cn1", key=None):
+        return J.Job(id=id, site="cluster", program="pfield", args="", pes=4, port=1234, out="/o",
+                     submitted=1.0, state="up", node=node, key=key or self.key)
+
+    def test_working_forward_is_shared(self):
+        spec = "%d:cn1:1234" % self.srv.port
+        self.register(spec)
+        job = self.job()
+        self.assertEqual(J.connect(self.site, job), ("127.0.0.1", self.srv.port))
+        self.assertEqual((self.added, self.cancelled, job.forward), ([], [], spec))
+
+    def test_dead_forward_is_replaced_on_the_same_port(self):
+        port = self.srv.port
+        self.register("%d:cn1:1234" % port)
+        J._port_free = lambda p: True
+        # the server refuses this key: an earlier job's forward to the same node
+        self.assertEqual(J.connect(self.site, self.job(key="34" * 16)), ("127.0.0.1", port))
+        self.assertEqual((len(self.cancelled), self.added), (1, ["%d:cn1:1234" % port]))
+
+    def test_other_job_gets_its_own_forward(self):
+        self.register("%d:cn1:1234" % self.srv.port)
+        J._port_free = lambda p: True
+        J.connect(self.site, self.job(node="cn2"))
+        self.assertEqual(self.added, ["1234:cn2:1234"])
+
+    def test_disconnect_leaves_another_jobs_forward(self):
+        a = self.job()
+        a.forward = "1234:cn1:1234"
+        self.register("1234:cn2:1234")
+        J.disconnect(self.site, a)
+        self.assertEqual((self.cancelled, a.forward), ([], ""))
+        a.forward = "1234:cn2:1234"
+        J.disconnect(self.site, a)
+        self.assertEqual(self.cancelled, ["1234:cn2:1234"])
 
 
 class RecordTests(unittest.TestCase):

@@ -90,6 +90,8 @@ class FakeCcsServer:
                 given = _recv_exactly(conn, P.HASH_LEN)
                 header = _recv_exactly(conn, P.HEADER_LEN)
                 with self._lock:
+                    if not 0 <= client_id < len(self._clients):
+                        return            # "Bad client number": a client of an earlier job on this port
                     salt = self._clients[client_id]
                     if given != P.auth_hash(self.key, salt, header):
                         return            # like ccs-server.cpp: close, counter NOT advanced

@@ -204,6 +204,29 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(s.client_id, 1)                                 # a fresh identity
         self.assertEqual(s.request("ping", 1, b"y"), b"pe1:y")           # and it stays in step
 
+    def test_errors_tell_a_gone_job_from_another_one(self):
+        s = ccsio.Server("127.0.0.1", self.srv.port, key=self.KEY, timeout=5)
+        self.srv.key, self.srv._clients = P.parse_key("99" * 16), []      # another job took the port
+        with self.assertRaises(ccsio.CcsAuthError):
+            s.request("echo", 0, b"x")
+        self.srv.key = None                 # accepts, then closes: a forward to a node with no job
+        with self.assertRaises(ccsio.CcsNoReply):
+            s.request("echo", 0, b"x")
+
+    def test_command_line_option_order(self):
+        import contextlib
+        import io
+        from ccsio.__main__ import main
+        self.srv.register("say", lambda pe, d: b"got " + d)
+        host, port = "127.0.0.1", str(self.srv.port)
+        for argv in ([host, port, "say", "-k", self.KEY, "-d", "a b"],
+                     [host, port, "-k", self.KEY, "say", "-d", "a b"],
+                     ["-k", self.KEY, "-d", "a b", host, port, "say"]):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main(argv), 0)
+            self.assertEqual(out.getvalue(), "got a b\n")
+
     def test_wrong_key_rejected(self):
         with self.assertRaises(ccsio.CcsError):
             ccsio.Server("127.0.0.1", self.srv.port, key="99" * 16, timeout=5)

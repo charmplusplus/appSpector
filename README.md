@@ -145,3 +145,8 @@ Modules:
 - `cluster/`: the cluster setup script and one env file per cluster.
 - `tests/`: unit tests, the fake CCS server, integration and setup scripts.
 - `docs/`: the manual, the design, the history.
+
+## License
+
+Apache License 2.0 with LLVM exceptions, the same as Charm++; see
+[LICENSE](LICENSE).

@@ -8,6 +8,7 @@ description = "Launch Charm++ jobs and watch them live from a laptop; includes c
 readme = "README.md"
 requires-python = ">=3.9"
 license = "Apache-2.0 WITH LLVM-exception"
+license-files = ["LICENSE"]
 authors = [{name = "Parallel Programming Laboratory, UIUC"}]
 dependencies = []                       # the standard library only; the windows also need tkinter
 dynamic = ["version"]

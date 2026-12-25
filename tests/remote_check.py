@@ -19,9 +19,14 @@ if "-k" in argv:                       # -k KEY: the job runs with ++server-auth
     i = argv.index("-k")
     key = argv[i + 1]
     del argv[i:i + 2]
+proxy = None
+if "--proxy" in argv:                  # --proxy HOST:PORT: through an `ssh -D` login
+    i = argv.index("--proxy")
+    proxy = argv[i + 1]
+    del argv[i:i + 2]
 host, port = argv[0], int(argv[1])
 png = argv[2] if len(argv) > 2 else None
-s = ccsio.Server(host, port, key=key, timeout=30)
+s = ccsio.Server(host, port, key=key, timeout=30, proxy=proxy)
 print("job:", s)
 cfg = liveviz.get_config(s)
 print("liveViz config:", cfg)
@@ -62,7 +67,7 @@ except (ValueError, ccsio.CcsError) as e:
 import argparse
 import tkinter as tk
 from appspector import viewer as V
-args = argparse.Namespace(host=host, port=port, key=key, size=(400, 300), image_ms=200, perf_ms=1000, fixed_rate=False,
+args = argparse.Namespace(host=host, port=port, key=key, proxy=proxy, size=(400, 300), image_ms=200, perf_ms=1000, fixed_rate=False,
                           sts=None, no_image=False, no_perf=False, timeout=30.0, pane="objects",
                           inject="pfieldInject", inject_count=2000, inject_sigma=0.03, balance="pfieldBalance")
 root = tk.Tk()

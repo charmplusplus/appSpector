@@ -237,6 +237,7 @@ class Viewer:
         _keep_alive.append((root, self))
         self.root = root
         self.args = args
+        args.proxy = getattr(args, "proxy", None)
         # the record of the job (jobs.Job), when the shell or the launcher started this viewer:
         # names the window and lets it ask what became of the job
         self.job = getattr(args, "job", None)
@@ -363,7 +364,7 @@ class Viewer:
     def connect(self):
         try:
             self.server = ccsio.Server(self.args.host, self.args.port, key=self.args.key,
-                                       timeout=self.args.timeout)
+                                       timeout=self.args.timeout, proxy=self.args.proxy)
             self.last_reply = time.monotonic()
             msg = "connected: %d PE(s) on %d node(s)" % (self.server.num_pes, self.server.num_nodes)
             if not self.args.no_image:
@@ -630,7 +631,8 @@ class Viewer:
             self.stop_polling("stopped: %s %s" % (self.job_name, text), ask=False)
         elif self.stopped:
             self.status_line.alert("stopped: no reply, but %s %s%s" % (
-                self.job_name, text, "" if self.job.site == "local" else "; Reconnect also restores its port forward"))
+                self.job_name, text, "" if self.job.site == "local" or self.args.proxy
+                else "; Reconnect also restores its port forward"))
 
     def show_reconnect(self):
         self.reconnect_button.pack(side=tk.RIGHT, padx=6, pady=2)
@@ -657,8 +659,10 @@ class Viewer:
         if self.refusals >= GONE_TRIES:
             self.stop_polling("stopped: another job answers on port %d now (%s)" % (self.args.port, e))
         elif self.drops >= GONE_TRIES and time.monotonic() - self.last_reply >= GONE_SECONDS:
-            self.stop_polling("stopped: the job is gone, no reply for %.0f s (%s)"
-                              % (time.monotonic() - self.last_reply, e))
+            self.stop_polling("stopped: %s, no reply for %.0f s (%s)"
+                              % ("the ssh login is closed" if isinstance(e, ccsio.CcsProxyError) else
+                                 "the job's server cannot be reached" if self.args.proxy else "the job is gone",
+                                 time.monotonic() - self.last_reply, e))
         else:
             self.status_line.alert(self.describe(what, e))
             if self.drops >= GONE_TRIES and (self.asked_at is None or time.monotonic() - self.asked_at > ASK_SECONDS):
@@ -704,7 +708,9 @@ class Viewer:
                 from . import jobs, sites
                 try:
                     self.job = jobs.find_job(self.job.id) or self.job       # as it is now
-                    self.args.host, self.args.port = jobs.connect(sites.load_site(self.job.site), self.job)
+                    site = sites.load_site(self.job.site)
+                    self.args.host, self.args.port = jobs.connect(site, self.job)
+                    self.args.proxy = site.proxy or None
                 except Exception as e:
                     self.msg_q.put((self.connect_failed, "error: %s" % e))
                     return
@@ -712,7 +718,9 @@ class Viewer:
         threading.Thread(target=run, daemon=True).start()
 
     def describe(self, what, e):
-        if isinstance(e, ccsio.CcsAuthError):
+        if isinstance(e, (ccsio.CcsAuthError, ccsio.CcsProxyError)):
+            return "%s: %s" % (what, e)
+        if self.args.proxy:         # a dying login looks the same for a moment
             return "%s: %s" % (what, e)
         if "refused" in str(e) or "closed" in str(e) or "lost" in str(e):
             return "%s: the job is gone (%s)" % (what, e)
@@ -1035,7 +1043,7 @@ def main(argv=None):
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("host")
     ap.add_argument("port", type=int)
-    ap.add_argument("-k", "--key")
+    ap.add_argument("-k", "--key", help="the job's ++server-auth key; with --job it comes from the job's record")
     ap.add_argument("--size", type=parse_size, default=(600, 400), help="initial image pane size, WxH")
     ap.add_argument("--image-ms", type=int, default=200, help="shortest image poll interval")
     ap.add_argument("--jpeg", type=jpeg_quality, nargs="?", const=75, metavar="QUALITY",
@@ -1062,12 +1070,22 @@ def main(argv=None):
                     help="repeatable live CCS action button shown above the image pane")
     ap.add_argument("--job", metavar="ID", help="the job's id in appSpector's records: names the window, and lets it "
                                                 "say why the job ended and restore a lost port forward")
+    ap.add_argument("--proxy", metavar="HOST:PORT", help="reach HOST PORT through this SOCKS5 proxy (ssh -D); with --job "
+                    "it comes from the job's site")
     ap.add_argument("--capture-dir", metavar="DIR", default=capture.DEFAULT_DIR,
                     help="where Snapshot and Record save (default %(default)s)")
     args = ap.parse_args(argv)
     if args.job is not None:
         from .jobs import find_job
+        from .sites import load_site
         args.job = find_job(args.job)       # None if there is no such record: no names, no questions
+        if args.job is not None and not args.key:
+            args.key = args.job.key or None
+        if args.job is not None and not args.proxy:
+            try:
+                args.proxy = load_site(args.job.site).proxy
+            except (KeyError, ValueError):  # the site file is gone
+                pass
     root = tk.Tk()
     Viewer(root, args)
     root.mainloop()

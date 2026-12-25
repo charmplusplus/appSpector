@@ -606,8 +606,9 @@ class JobGoneTests(unittest.TestCase):
         from appspector import jobs, sites
         self.job = jobs.Job(id="7", site="cl", program="pfield", args="", pes=2, port=1234, out="/o",
                             submitted=1.0, state="up", key=self.KEY)
+        self.site = sites.Site("cl", scheduler="slurm", ssh="cl")
         for p in (mock.patch.object(jobs, "why_ended", side_effect=lambda site, job: answer[0]),
-                  mock.patch.object(sites, "load_site", side_effect=lambda name: name)):
+                  mock.patch.object(sites, "load_site", return_value=self.site)):
             p.start()
             self.addCleanup(p.stop)
         self.start(job=self.job)
@@ -636,7 +637,7 @@ class JobGoneTests(unittest.TestCase):
              mock.patch.object(jobs, "find_job", return_value=None):
             self.v.reconnect()
             self.until(lambda: self.v.frames > frames + 1)
-            connect.assert_called_once_with("cl", self.job)
+            connect.assert_called_once_with(self.site, self.job)
         self.assertFalse(self.v.stopped)
 
     def test_failed_reconnect_asks_again(self):

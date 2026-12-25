@@ -8,6 +8,8 @@ writes one) and fetched with ``site fetch``.
     [site]
     scheduler = slurm | local
     ssh = delta                         ; ssh alias with an open control master (slurm)
+    transport = ssh-forward             ; or socks: through one `ssh -D` login the user opens
+    socks_port = 18080                  ; its port on this computer (socks)
     work = /work/hdd/ALLOC/USER/appspector   ; remote work dir: env.sh, jobs/, outputs
     appspector = /work/hdd/ALLOC/USER/appSpector  ; the repository checkout there
     env = {work}/env.sh                 ; sourced by every batch script
@@ -54,6 +56,11 @@ def default_root():
     return REPO_ROOT if IN_CHECKOUT else os.path.expanduser("~/.appspector")
 
 
+# ssh-forward: a port forward per job, made by appSpector through the login node
+# socks: one login with `ssh -D`, opened by the user, carries the connections to every job
+TRANSPORTS = ("ssh-forward", "socks")
+
+
 @dataclass
 class Program:
     name: str
@@ -71,6 +78,8 @@ class Site:
     name: str
     scheduler: str = "local"
     ssh: str = ""
+    transport: str = "ssh-forward"      # how this computer reaches a job's port: see TRANSPORTS
+    socks_port: int = 18080
     work: str = ""
     appspector: str = field(default_factory=default_root)
     env: str = "{work}/env.sh"
@@ -88,6 +97,18 @@ class Site:
     auth: bool = True     # start jobs with ++server-auth and a per-job key
     programs: Dict[str, Program] = field(default_factory=dict)
     path: str = ""
+
+    @property
+    def by_hand(self):
+        """No ssh may be started for this site: every login asks for a
+        passcode. The user opens one (`appspector login`), which carries the
+        connections, and submits and cancels jobs in that window."""
+        return self.scheduler != "local" and self.transport == "socks"
+
+    @property
+    def proxy(self):
+        """The SOCKS proxy to a job's port, for ccsio.Server; "" without one."""
+        return "127.0.0.1:%d" % self.socks_port if self.by_hand else ""
 
     def vars(self):
         return {"work": self.work, "appspector": self.appspector, "home": os.path.expanduser("~")}
@@ -125,14 +146,20 @@ def load_site(name_or_path):
     cp.read(path)
     s = Site(name=os.path.basename(path)[:-4], path=path)
     sec = cp["site"] if cp.has_section("site") else {}
-    for key in ("scheduler", "ssh", "work", "appspector", "env", "account", "partition", "walltime", "mem", "launcher"):
+    for key in ("scheduler", "ssh", "work", "appspector", "env", "account", "partition", "walltime", "mem", "launcher",
+                "transport"):
         if key in sec:
             setattr(s, key, sec[key])
-    for key in ("cores_per_node", "spare_cores_per_proc", "default_nodes", "default_procs_per_node", "default_pes", "port"):
+    for key in ("cores_per_node", "spare_cores_per_proc", "default_nodes", "default_procs_per_node", "default_pes", "port",
+                "socks_port"):
         if key in sec:
             setattr(s, key, int(sec[key]))
     if "auth" in sec:
         s.auth = sec["auth"].strip().lower() in ("1", "yes", "true", "on")
+    if s.transport not in TRANSPORTS:
+        raise ValueError("%s: transport = %s is not known (%s)" % (path, s.transport, " or ".join(TRANSPORTS)))
+    if s.by_hand and not s.ssh:
+        raise ValueError("%s: transport = socks needs ssh = HOST, the machine to log in to" % path)
     if not s.work:
         s.work = "{appspector}/runs" if s.scheduler == "local" else ""
     s.appspector = s.expand(s.appspector)

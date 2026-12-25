@@ -160,6 +160,54 @@ Host anvil
 `ssh anvil true` must return without a prompt. appSpector then starts
 and stops its port forwards as background ssh processes.
 
+### A cluster that asks for a passcode at every login
+
+Some sites ask for a new passcode at every ssh and refuse to share one
+connection between ssh commands, so appSpector cannot run ssh for you
+there. For such a site you open one login yourself, and all connections
+to your jobs go through it. Two things are then done in the login window
+instead of from the laptop: submitting and cancelling jobs. The viewer
+works as on other clusters.
+
+Write the site file by hand, for example
+`~/.appspector/sites/mycluster.ini`:
+
+```
+[site]
+scheduler = slurm
+transport = socks
+ssh = <user>@login.mycluster.example
+```
+
+1. Ask for the ssh command, run it in a terminal window, type the
+   passcode, and keep the window open:
+
+   ```
+   python3 -m appspector login mycluster
+   ```
+
+   It prints `ssh -D 127.0.0.1:18080 ...`: a normal login that also lets
+   programs on this laptop, and only on this laptop, open connections
+   from the login node. Closing the window ends that.
+2. In that window, write a key file and start your program with
+   `++server ++server-port N ++server-auth KEYFILE`. The key file is one
+   line, `0` and 32 decimal digits, and must be readable by you alone.
+   Wait for the line `ccs: Server IP = ..., Server port = N` in the job's
+   output, and note the node's name (`squeue -u $USER`).
+3. In the appSpector shell on the laptop:
+
+   ```
+   appspector> attach mycluster JOB_ID NODE PORT KEY
+   appspector> view
+   ```
+
+`attach` checks that the job answers and takes the key. One login serves
+any number of jobs, also those started later. If the login closes, the
+viewers say so; run the command again and press Reconnect.
+
+The login node must be able to open connections to the compute nodes; if
+it cannot, `attach` says `cannot connect to NODE:PORT through the proxy`.
+
 ### Windows
 
 OpenSSH on Windows has no control master. Use WSL for the laptop side.
@@ -299,9 +347,11 @@ appspector> quit                                # the job keeps running; 'stop' 
 | `status [ID]` | refresh and show a job's state |
 | `log [ID]` | the last lines of the job's output |
 | `attach ID` | make a recorded job current, and wait for it if it is not up yet |
+| `attach SITE JOB NODE PORT [KEY]` | record a job that was started by hand on a cluster, and connect to it: its Slurm id, the node and port of its CCS server, and its `++server-auth` key. The key is not kept in the shell's history |
+| `login [SITE]` | the ssh command that opens a site with `transport = socks` ([A cluster that asks for a passcode at every login](#a-cluster-that-asks-for-a-passcode-at-every-login)) |
 | `view [ID] [-- VIEWER-ARGS]` | open the viewer on the job (registers the port forward first, or shares the one already in place for this job) |
 | `steer [list]`, `steer NAME [ARGS] [K=V]`, `steer eval SOURCE` | call a function a charm4py job exposes (see [Steering a charm4py program](#steering-a-charm4py-program)) |
-| `stop [ID]` | cancel the job and its forward |
+| `stop [ID]` | cancel the job and its forward. With `transport = socks`, cancel it in the login window (`scancel ID`); `stop` then closes its record here, once the job's server is gone and the login is seen to work |
 | `quit` | leave the shell; running jobs keep running |
 
 `help COMMAND` explains any command. Commands that take `[ID]` use the
@@ -323,13 +373,13 @@ Every job starts with `++server-auth` and its own key, with nothing for
 you to do. `run` draws a 32-digit key, writes it on the cluster as
 `<work dir>/jobs/<program>-<stamp>.key` (mode 600, before the job is
 submitted), appends `++server-auth <that file>` to the command, and keeps
-the key in the job record. `view` passes it to the viewer as `-k`. The
+the key in the job record. The viewer that `view` opens reads it from there. The
 key is decimal digits because the server reads the key string as decimal
 digit pairs.
 
 To turn it off: `auth = no` in the site file, or `run --no-auth` for one
-job. For a job someone started by hand with their own key file, pass the
-key yourself: `view -- -k KEY`.
+job. For a job someone started by hand with their own key file, give the
+key to `attach SITE JOB NODE PORT KEY`.
 
 ### Viewer options from the shell
 
@@ -351,7 +401,12 @@ python3 -m appspector jobs            # or: jobs all
 python3 -m appspector sites
 python3 -m appspector script --site delta --program pfield --pes 16
 python3 -m appspector steer ID set_rate 0.5     # or: steer ID list, steer ID eval SOURCE
+python3 -m appspector login SITE
+python3 -m appspector attach SITE JOB NODE PORT
 ```
+
+`attach` asks for the key, or reads it from standard input. It refuses a
+key on the command line, which the terminal's own history would keep.
 
 `run` submits, waits for the server (up to 6 hours, `--wait SECONDS`),
 and opens the viewer. It also takes `--nodes`, `--ppn`, `--port`,
@@ -640,6 +695,9 @@ PEs but no chares, so the bars stay empty.
 | `frame ...  raw (no Pillow for JPEG)`, after `...; JPEG off: Pillow is not installed, raw images` | `--jpeg` was given but Pillow is not installed on the laptop (`pip install Pillow`) |
 | `image: the job is gone (...)` or `perf: the job is gone (...)` | the connection was refused, closed or lost: the program ended or was stopped, or its forward is down. The viewer keeps trying for 30 seconds and meanwhile asks the scheduler about the job |
 | `stopped: the job is gone, no reply for T s (...)` | nothing answered for 30 seconds, so the viewer stopped asking. If the job is still running and only the forward was lost, press Reconnect. A job that is merely slow (requests time out) does not lead here |
+| `... no SOCKS proxy on 127.0.0.1:18080, is the ssh login open? (...)`, `stopped: the ssh login is closed, no reply for T s (...)` | the login window of a site with `transport = socks` was closed. This says nothing about the job: open it again (`login SITE`) and press Reconnect |
+| `stopped: the job's server cannot be reached, no reply for T s (...)` | the same as `the job is gone`, on a site with `transport = socks`: the program probably ended, and `squeue` in the login window tells |
+| in the login window: `channel 2: open failed: connect failed: Connection refused` (any number) | harmless: ssh reports there that a job's port did not answer, usually because the job has ended. It does not affect what you type in that window |
 | `stopped: PROGRAM ID on SITE reached its time limit` (or `ran out of memory`, `was cancelled`, `finished`, `failed; its last output: ...`) | the scheduler, or the process on the laptop, says that the job has ended. Only for viewers opened from the shell or the launcher, which know the job |
 | `stopped: no reply, but PROGRAM ID on SITE is still running; Reconnect also restores its port forward` | the scheduler still has the job, so the forward was lost or the program is stuck |
 | `stopped: another job answers on port N now (...)` | the job ended and another one, with another key, has its port: close this window |
@@ -669,11 +727,12 @@ interval and the busiest PE.
 | Option | Default | Meaning |
 |---|---|---|
 | `HOST PORT` | | where the job's CCS port is reachable |
-| `-k`, `--key KEY` | none | the `++server-auth` key |
+| `-k`, `--key KEY` | from the job's record with `--job`, else none | the `++server-auth` key. On a shared computer others can see it in the list of running programs |
 | `--size WxH` | 600x400 | initial image pane size |
 | `--image-ms N` | 200 | shortest image request interval; longer while requests are slow |
 | `--jpeg [Q]` | off (raw) | request JPEG images at quality Q, 1 to 100 (75 if Q is left out); needs Pillow and a Charm++ with libjpeg, else raw images. Put it after `HOST PORT` |
 | `--job ID` | none | the job's id in appSpector's records, given by `view` and the launcher: names the window, lets it say why the job ended, and lets Reconnect restore the forward |
+| `--proxy HOST:PORT` | from the job's site | reach `HOST PORT` through this SOCKS5 proxy (`ssh -D`) |
 | `--capture-dir DIR` | `~/appspector-captures` | where Snapshot and Record save |
 | `--perf-ms N` | 1000 | load and utilization request interval |
 | `--fixed-rate` | | keep to `--image-ms` even when image requests are slow |
@@ -966,6 +1025,8 @@ it is on. Every eval is printed in the job's output.
   |---|---|
   | `scheduler` | `slurm` or `local` |
   | `ssh` | the ssh alias (slurm) |
+  | `transport` | `ssh-forward` (default): a port forward per job, made by appSpector. `socks`: one login that you open carries the connections, and appSpector starts no ssh for this site |
+  | `socks_port` | the port of that login's proxy on the laptop (18080); give each `socks` site its own if you use two at once |
   | `work` | the work directory on the cluster: `env.sh`, `jobs/`, outputs |
   | `appspector` | the repository checkout there |
   | `env` | sourced by every batch script (default `{work}/env.sh`) |

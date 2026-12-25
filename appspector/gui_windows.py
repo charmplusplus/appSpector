@@ -74,6 +74,9 @@ class JobsWindow:
                 except (KeyError, ValueError):
                     rows.append((job, NO_SITE))
                     continue
+                if site.by_hand:            # nobody to ask, and no ssh may be started
+                    rows.append((job, "%s (not checked)" % job.state))
+                    continue
                 if site.scheduler != "local" and site.ssh not in up:
                     up[site.ssh] = L.reachable(site.ssh)
                 if up.get(site.ssh, True) or site.scheduler == "local":

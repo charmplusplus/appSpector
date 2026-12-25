@@ -7,6 +7,8 @@ views) lives in the viewer window, except steering a charm4py program
     python3 -m appspector run --site delta --program pfield --pes 16 --args "-k 16"
     python3 -m appspector view 23143979   # one-shot forms of the same commands
     python3 -m appspector steer 23143979 set_rate 0.5
+    python3 -m appspector login frontier  # the ssh command to run, for a site with transport = socks
+    python3 -m appspector attach frontier 1234567 frontier01257 1234   # asks for the key
 
 Shell commands:
     sites | site NAME | site fetch NAME [SSH:PATH]     choose or import a site
@@ -17,6 +19,8 @@ Shell commands:
     run [--no-auth]                                     submit; the shell says when the job is up
     jobs [all] | status [ID] | log [ID] | attach ID | stop [ID]   jobs: live ones; jobs all: ended ones too
     view [ID]                                           open the viewer window on the job
+    login [SITE]                                        the ssh command that opens a site with transport = socks
+    attach SITE JOB NODE PORT [KEY]                     a job that was started by hand on the cluster
     steer [list] | steer NAME [ARGS] [K=V] | steer eval SOURCE   call what a charm4py job exposes (charm4py.steer)
     quit
 """
@@ -24,6 +28,7 @@ Shell commands:
 import argparse
 import cmd
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -33,6 +38,13 @@ from . import command_name
 from . import jobs as J
 from . import launch as L
 from . import sites as S
+
+
+LONG_DIGITS = re.compile(r"\d{20,}")        # a job's key, whole or cut short
+
+
+def hide_key(text):
+    return LONG_DIGITS.sub("(key)", text)
 
 
 class Shell(cmd.Cmd):
@@ -55,6 +67,23 @@ class Shell(cmd.Cmd):
         self._steer_servers = {}     # job id -> (ccsio.Server, the forward it uses), kept between steer commands
         self.steer_failed = False    # the last steer command failed (the one-shot form's exit status)
 
+    def precmd(self, line):
+        """Keep a pasted `attach ... KEY` out of the history (arrow keys),
+        also one with a word missing or mistyped."""
+        words = line.split()
+        if (words[:1] == ["attach"] and len(words) > 2) or LONG_DIGITS.search(line):
+            try:
+                import readline
+                n = readline.get_current_history_length()
+                if n and readline.get_history_item(n) == line:
+                    readline.remove_history_item(n - 1)
+            except (ImportError, ValueError):
+                pass
+        return line
+
+    def default(self, line):
+        self.say("unknown command: %s ('help' lists them)" % hide_key(line))
+
     # -- helpers --------------------------------------------------------------
     def say(self, text):
         print(text)
@@ -67,6 +96,14 @@ class Shell(cmd.Cmd):
 
     def _site_of(self, job):
         return self.site if job.site == self.site.name else S.load_site(job.site)
+
+    def _unchecked(self, job):
+        """Behind the state of a job whose scheduler cannot be asked from here."""
+        try:
+            by_hand = job.state not in J.TERMINAL and self._site_of(job).by_hand
+        except (KeyError, ValueError):
+            return ""
+        return "  (not checked; squeue in the login window tells)" if by_hand else ""
 
     # -- site and spec ----------------------------------------------------------
     def do_sites(self, arg):
@@ -268,7 +305,7 @@ Jobs start with ++server-auth and a fresh key by default ('auth = no' in the sit
             if j.state in J.TERMINAL and not everything:
                 continue
             mark = "*" if self.current and j.id == self.current.id else " "
-            self.say("%s %s" % (mark, j.label()))
+            self.say("%s %s%s" % (mark, j.label(), self._unchecked(j)))
             shown += 1
         if not shown:
             self.say("no live jobs ('jobs all' lists the last 15, ended ones too)")
@@ -281,7 +318,7 @@ Jobs start with ++server-auth and a fresh key by default ('auth = no' in the sit
                 J.status(self._site_of(job), job)
             except L.LaunchError as e:
                 self.say(str(e))
-            self.say(job.label() + (" on " + job.node if job.node else ""))
+            self.say(job.label() + (" on " + job.node if job.node else "") + self._unchecked(job))
 
     def do_log(self, arg):
         """log [ID]: last lines of the job's output."""
@@ -290,7 +327,13 @@ Jobs start with ++server-auth and a fresh key by default ('auth = no' in the sit
             self.say(J.log_tail(self._site_of(job), job))
 
     def do_attach(self, arg):
-        """attach ID: make a recorded job current (and wait for it if it is not up yet)."""
+        """attach ID: make a recorded job current (and wait for it if it is not up yet).
+attach SITE JOB NODE PORT [KEY]: a job started by hand on the cluster: its Slurm id, the node and port of its
+CCS server, and its ++server-auth key (left out for a job without one). The key is not kept in the history."""
+        words = arg.split()
+        if len(words) > 1:
+            self.attach_by_hand(words)
+            return
         job = J.find_job(arg.strip())
         if job is None:
             self.say("no recorded job %s; 'jobs' lists them" % arg.strip())
@@ -302,6 +345,44 @@ Jobs start with ++server-auth and a fresh key by default ('auth = no' in the sit
             self._wait_in_background(job)
         else:
             self.say("attached to " + job.label())
+
+    def attach_by_hand(self, words):
+        """True when the job was recorded and answers."""
+        if not 4 <= len(words) <= 5:
+            self.say("usage: attach ID, or attach SITE JOB NODE PORT [KEY]")
+            return False
+        try:
+            site = S.load_site(words[0])
+            job, note = J.attach(site, *words[1:])
+        except (KeyError, ValueError, L.LaunchError) as e:
+            self.say("not attached: %s" % hide_key(str(e.args[0] if e.args else e)))
+            return False
+        self.site, self.current = site, job
+        self._steer_servers.pop(job.id, None)
+        if note:
+            self.say("recorded job %s, but it does not answer yet: %s\n('view' tries again)" % (job.id, note))
+        else:
+            self.say("attached to %s; 'view' opens the viewer" % job.label())
+        return not note
+
+    def do_login(self, arg):
+        """login [SITE]: for a site with transport = socks, the ssh command that opens the login. Run it in a terminal
+window, type the passcode, and keep the window open: it carries the viewer's connections to all your jobs there."""
+        try:
+            site = S.load_site(arg.strip()) if arg.strip() else self.site
+        except (KeyError, ValueError) as e:
+            self.say(str(e.args[0]))
+            return
+        if site.scheduler == "local":
+            self.say("site %s is this computer; no login needed" % site.name)
+        elif not site.by_hand:
+            self.say("site %s needs no special login: appSpector uses ssh itself. If 'ssh %s' asks for a password "
+                     "or Duo, run it once in a terminal window and keep that open." % (site.name, site.ssh))
+        elif J.login_open(site):
+            self.say("a login seems to be open already (something listens on %s). To open another, close that one first:\n  %s"
+                     % (site.proxy, J.login_command(site)))
+        else:
+            self.say("run this in a terminal window and keep the window open:\n  %s" % J.login_command(site))
 
     def do_view(self, arg):
         """view [ID] [-- VIEWER OPTIONS]: open the viewer window on the job (registers the port forward first).
@@ -321,9 +402,8 @@ entry in the site file can carry them as a third field so they apply every time.
             self.say(str(e))
             return
         extra_words = shlex.split(extra)
+        # no key here, where `ps` shows it to everyone on this computer: the viewer reads it from the job's record
         cmdline = [sys.executable, "-m", "appspector.viewer", host, str(port), "--job", job.id] + shlex.split(job.viewer_args) + extra_words
-        if job.key and not ({"-k", "--key"} & set(extra_words)):
-            cmdline += ["-k", job.key]
         self.say("viewer on %s:%d%s (close its window to come back; the job keeps running)"
                  % (host, port, ", authenticated" if job.key else ""))
         self.viewers.append(subprocess.Popen(cmdline))
@@ -352,14 +432,14 @@ those names are the built-in requests."""
             return
         site = self._site_of(job)
         server, forward = self._steer_servers.get(job.id, (None, ""))
-        if server is not None and site.scheduler != "local" and forward not in L.forwards(site.ssh):
+        if server is not None and forward and forward not in L.forwards(site.ssh):
             # the forward it went through is gone: reconnect
             self._steer_servers.pop(job.id, None)
             server = None
         try:
             if server is None:
                 host, port = J.connect(site, job)
-                server = ccsio.Server(host, port, key=job.key or None)
+                server = ccsio.Server(host, port, key=job.key or None, proxy=site.proxy or None)
                 self._steer_servers[job.id] = (server, job.forward if site.scheduler != "local" else "")
             self.say(steer.run_command(server, arg))
             self.steer_failed = False
@@ -372,12 +452,18 @@ those names are the built-in requests."""
             self.say("steer: %s" % e)
 
     def do_stop(self, arg):
-        """stop [ID]: cancel the job and its forward."""
+        """stop [ID]: cancel the job and its forward. (Site with transport = socks: cancel it in the login window
+with scancel; stop then closes the job's record here.)"""
         job = self._job(arg)
         if job:
-            J.stop(self._site_of(job), job)
+            site = self._site_of(job)
+            try:
+                J.stop(site, job)
+            except L.LaunchError as e:
+                self.say(str(e))
+                return
             self._steer_servers.pop(job.id, None)
-            self.say("stopped " + job.label())
+            self.say(("its server no longer answers, record closed: " if site.by_hand else "stopped ") + job.label())
 
     def do_quit(self, arg):
         """quit: leave the shell; running jobs keep running (stop them with 'stop')."""
@@ -462,10 +548,37 @@ def steer_one_shot(words):
     return 1 if sh.steer_failed else 0
 
 
+def attach_one_shot(words):
+    """appspector attach SITE JOB NODE PORT: the key is asked for, because
+    the terminal's shell would keep a command line in its history file."""
+    usage = "usage: %s attach SITE JOB NODE PORT   (it then asks for the key)" % command_name("appspector", "appspector")
+    if len(words) == 5:
+        print("appspector: leave the key off the command line, where the terminal's history keeps it; "
+              "it is asked for next time you run this without it", file=sys.stderr)
+        return 2
+    if len(words) != 4:
+        print(usage, file=sys.stderr)
+        return 2
+    if sys.stdin.isatty():
+        import getpass
+        key = getpass.getpass("key of the job (not shown; just Enter if it has none): ").strip()
+    else:
+        key = sys.stdin.readline().strip()
+    return 0 if Shell().attach_by_hand(words + ([key] if key else [])) else 1
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["steer"]:
         return steer_one_shot(argv[1:])
+    if argv[:1] == ["attach"]:
+        return attach_one_shot(argv[1:])
+    if argv[:1] == ["login"]:
+        if len(argv) != 2:
+            print("usage: %s login SITE" % command_name("appspector", "appspector"), file=sys.stderr)
+            return 2
+        Shell().do_login(argv[1])
+        return 0
     if argv:
         return one_shot(argv)
     Shell().cmdloop()

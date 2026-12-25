@@ -63,7 +63,7 @@ typed controls, presets, and live toolbar actions in `--gui`).
 - [ONBOARDING.md](ONBOARDING.md): for contributors. Repository layout,
   tests, a path into the code, open items.
 - [docs/DESIGN.md](docs/DESIGN.md): the design and the long-term plan
-  (other schedulers, relays for sites and clouds, ccsio as its own
+  (other schedulers, clouds, ccsio as its own
   package).
 - [docs/HISTORY.md](docs/HISTORY.md): a dated log of verification runs
   and status notes.

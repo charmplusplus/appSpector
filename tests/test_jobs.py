@@ -355,7 +355,8 @@ class AuthTests(unittest.TestCase):
         subprocess.Popen = lambda cmdline, **kw: calls.append(cmdline) or type("P", (), {"wait": lambda self: 0})()
         try:
             sh.do_view("")
-            self.assertEqual(calls[0][-2:], ["-k", "12" * 16])
+            self.assertEqual(calls[0][-2:], ["--job", "7"])         # the viewer finds the key in the record
+            self.assertNotIn("12" * 16, " ".join(calls[0]))
             sh.do_view("-- --no-image -k 9999")
             self.assertEqual(calls[1][-3:], ["--no-image", "-k", "9999"])       # the user's key wins
             sh.current.key = ""

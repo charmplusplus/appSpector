@@ -1,7 +1,7 @@
 """Command-line CCS client.
 
     python -m ccsio HOST PORT HANDLER [-p PE | -b | -m PE,PE,...]
-                    [-d DATA | -D FILE] [-k KEY] [-t SECONDS] [-o FILE] [-x]
+                    [-d DATA | -D FILE] [-k KEY] [--proxy HOST:PORT] [-t SECONDS] [-o FILE] [-x]
     python -m ccsio --from-log JOB.out HANDLER ...
 
 Prints the reply as text (-x: as a hex dump; -o: raw bytes to a file).
@@ -30,6 +30,7 @@ def main(argv=None):
     d.add_argument("-d", "--data", default="", help="request data as text")
     d.add_argument("-D", "--data-file", metavar="FILE", help="request data from a file")
     ap.add_argument("-k", "--key", help="key string from the ++server-auth file")
+    ap.add_argument("--proxy", metavar="HOST:PORT", help="connect through this SOCKS5 proxy (ssh -D)")
     ap.add_argument("-t", "--timeout", type=float, default=60.0)
     ap.add_argument("-o", "--output", metavar="FILE", help="write the raw reply here")
     ap.add_argument("-x", "--hex", action="store_true", help="hex dump the reply")
@@ -50,8 +51,8 @@ def main(argv=None):
         ap.error("a handler name is required")
 
     try:
-        s = Server(host, port, key=a.key, timeout=a.timeout)
-    except CcsError as e:
+        s = Server(host, port, key=a.key, timeout=a.timeout, proxy=a.proxy)
+    except (CcsError, ValueError) as e:
         print("ccsio: %s" % e, file=sys.stderr)
         return 2
     print("connected: %d node(s), %d PE(s): %s"

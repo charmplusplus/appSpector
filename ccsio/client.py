@@ -29,6 +29,62 @@ class CcsAuthError(CcsError):
     mistyped key, or another job now answering on this port."""
 
 
+class CcsProxyError(CcsError):
+    """The SOCKS proxy itself is not there, or is not a usable one: the ssh
+    login that carries the connections is closed. Says nothing about the job."""
+
+
+def parse_proxy(proxy):
+    """("127.0.0.1", 18080) from "127.0.0.1:18080", or from such a pair."""
+    if isinstance(proxy, str):
+        host, _, port = proxy.rpartition(":")
+        if not host or not port.isdigit():
+            raise ValueError("a proxy is HOST:PORT, not %r" % proxy)
+        proxy = host, int(port)
+    return proxy[0], int(proxy[1])
+
+
+# RFC 1928 reply codes; `ssh -D` mostly closes the connection instead
+_SOCKS_ERRORS = {1: "general failure", 2: "not allowed", 3: "network unreachable", 4: "host unreachable",
+                 5: "connection refused", 6: "timed out"}
+
+
+def open_through_proxy(proxy, host, port, timeout=None):
+    """A socket to host:port made by the SOCKS5 proxy (`ssh -D`), which also
+    looks the host name up. CcsProxyError: no usable proxy there. CcsError:
+    the proxy works but cannot reach host:port."""
+    where = "%s:%d" % proxy
+    try:
+        sock = socket.create_connection(proxy, timeout)
+    except OSError as e:
+        raise CcsProxyError("no SOCKS proxy on %s, is the ssh login open? (%s)" % (where, e))
+    try:
+        try:
+            sock.sendall(b"\x05\x01\x00")                       # version 5, one method: no login
+            answer = _recv_exactly(sock, 2)
+        except (CcsError, OSError) as e:
+            raise CcsProxyError("the program on %s does not answer as a SOCKS proxy (%s)" % (where, e))
+        if answer != b"\x05\x00":
+            raise CcsProxyError("the program on %s is not a SOCKS5 proxy without login" % where)
+        name = host.encode()
+        if not 0 < len(name) < 256:
+            raise ValueError("bad host name %r" % host)
+        try:
+            sock.sendall(b"\x05\x01\x00\x03" + bytes([len(name)]) + name + struct.pack("!H", port))
+            _, code, _, kind = _recv_exactly(sock, 4)
+            if code:
+                raise CcsError(_SOCKS_ERRORS.get(code, "SOCKS error %d" % code))
+            # the address the proxy used: IPv4, IPv6 or a name, then a port
+            size = {1: 4, 4: 16}.get(kind)
+            _recv_exactly(sock, (_recv_exactly(sock, 1)[0] if size is None else size) + 2)
+        except (CcsError, OSError) as e:
+            raise CcsError("cannot connect to %s:%d through the proxy on %s: %s" % (host, port, where, e))
+    except BaseException:
+        sock.close()
+        raise
+    return sock
+
+
 def _recv_exactly(sock, n, first=False):
     """n bytes from sock; first marks the read that starts a reply, so a
     close before any byte of it raises CcsNoReply."""
@@ -106,6 +162,10 @@ class Server:
     ``send`` returns the Pending request instead, for one-way requests or
     for overlapping several requests.
 
+    ``proxy`` ("127.0.0.1:18080") makes every connection through a SOCKS5
+    proxy, such as the one `ssh -D` opens; ``host`` is then a name the far
+    end knows (the compute node).
+
     Threads: a Server may be shared between threads. With a key, the server
     keeps one request counter per authenticated client and rejects a
     request whose hash was made with the wrong counter value, so requests
@@ -116,10 +176,11 @@ class Server:
     step, e.g. after a lost request).
     """
 
-    def __init__(self, host, port, key=None, timeout=60.0, connect=True):
+    def __init__(self, host, port, key=None, timeout=60.0, connect=True, proxy=None):
         self.host = host
         self.port = int(port)
         self.timeout = timeout
+        self.proxy = parse_proxy(proxy) if proxy else None
         if isinstance(key, str):
             key = P.parse_key(key)
         self.key = bytes(key) if key is not None else None
@@ -148,6 +209,8 @@ class Server:
     # -- connection -------------------------------------------------------
 
     def _open(self):
+        if self.proxy:
+            return open_through_proxy(self.proxy, self.host, self.port, self.timeout)
         try:
             return socket.create_connection((self.host, self.port),
                                             self.timeout)
@@ -181,7 +244,8 @@ class Server:
                     raise CcsNoReply("connection closed before the authentication reply (%s)" % e)
                 if self._answers_without_key():
                     raise CcsError("server does not use authentication")
-                raise CcsNoReply("no server answers there: the job or its port forward is gone (%s)" % e)
+                raise CcsNoReply("no server answers there: the job %s gone (%s)"
+                                 % ("or its node is" if self.proxy else "or its port forward is", e))
             sock.sendall(P.auth_hash(self.key, s2))
             try:
                 reply = _recv_exactly(sock, P.HASH_LEN + 8)

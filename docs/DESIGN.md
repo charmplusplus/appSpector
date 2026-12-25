@@ -43,15 +43,21 @@ implementation:
   ./program` for a workstation are the first additions. Site
   descriptions should live in a small config file, not in code, so a
   user adds an installation without editing Python.
-- **Transport direction.** Not every site lets a login node reach a
-  compute node (Frontier is the open question). The fallback is a relay
-  the job starts on the login node under the user's account, or a
-  reverse connection from the job out to a reachable endpoint. CCS's
-  request-reply shape works in either direction; the client just needs
-  an address to connect to. The same relay is the uniform answer for
-  clouds: a tiny relay on a reachable instance, the laptop connects to
-  it, the job connects to it, and the cloud "login node" is whatever the
-  user has (an AWS instance started by the launcher, for example).
+- **Transport.** Two exist, chosen by `transport` in the site file.
+  `ssh-forward` (default) registers one forward per job and needs ssh
+  without a prompt. `socks` is for sites that want a passcode at every
+  login and refuse shared connections (issue #7): the user opens one
+  login with `ssh -D`, and `ccsio` connects through its SOCKS proxy, by
+  node name, so jobs started later need no new login. appSpector starts
+  no ssh for such a site (`Site.by_hand`), so submitting and cancelling
+  happen in the login window and `attach SITE JOB NODE PORT KEY` hands
+  the job over. `jobs.connect` returns the address and `Site.proxy` the
+  proxy. Both need a login node that can reach the compute node, which
+  OLCF documents for Frontier but we have not yet tried. A site where it
+  cannot would need a connection from the job outwards: `ssh -R` to a
+  machine the user controls does that without a relay program of our own.
+  A cloud instance reachable by ssh works with `ssh-forward` if its
+  firewall rules let it reach the job's port.
 - **Authentication.** Done 2026-10-26: `++server-auth` with a key file
   exists on the job side and `ccsio` implements the client side; the
   launcher generates a key per run and passes it to both ends by default
@@ -134,12 +140,11 @@ its own:
 4. **Site descriptions as data.** A small file per installation:
    scheduler (Slurm, PBS, none), submit and poll commands, the batch
    template, how output files are named, how the transport is set up
-   (ssh forward through the login node, or a relay). Delta and the
+   (`transport`: ssh forwards, or one login with a SOCKS proxy). Delta and the
    laptop are the first two entries; a workstation over plain ssh is the
    third; PBS and a cloud instance follow.
-5. **Transport alternatives.** The relay process for sites where the login
-   node cannot reach a compute node and for clouds, and `++server-auth`
-   keys generated per run.
+5. **Transport alternatives.** `transport = socks` (see "Transport" above)
+   and `++server-auth` keys generated per run.
 
 Steps 1 and 2 remove the need for anyone to edit batch scripts; 3 gives
 the demo its intended shape; 4 and 5 are the generalization proper.
@@ -208,6 +213,6 @@ service, which is step 6 when it comes.
    and, if so, sync every N steps.
 5. Re-attach from another device: move the job record to a small service
    (an appSpector job id that resolves to site, node, port, key).
-6. Site descriptions for PBS and a cloud instance; the relay transport
-   for sites whose login node cannot reach the compute node (Frontier).
+6. Site descriptions for PBS and a cloud instance; the cluster side of a
+   Frontier site (`transport = socks` is the laptop side).
 7. ccsio as its own package and a pure-Python backend for PyCCS.

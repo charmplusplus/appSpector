@@ -22,6 +22,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import subprocess
 import time
 from dataclasses import asdict, dataclass, field
@@ -150,8 +151,9 @@ class Job:
     key: str = ""                # the ++server-auth key string ("" when the job runs without auth)
 
     def label(self):
-        return "%s %s%s on %s (%d PEs, port %d%s) %s" % (
-            self.id, self.program, " " + self.args if self.args else "", self.site, self.pes, self.port,
+        return "%s %s%s on %s (%sport %d%s) %s" % (
+            self.id, self.program, " " + self.args if self.args else "", self.site,
+            "%d PEs, " % self.pes if self.pes else "", self.port,       # 0: attached by hand, never connected
             ", auth" if self.key else "", self.state)
 
 
@@ -248,6 +250,9 @@ def start(site, spec, log=print):
     """Submit (slurm) or launch (local). Returns the recorded Job."""
     if site.scheduler == "local":
         return _start_local(site, spec, log)
+    if site.by_hand:
+        raise L.LaunchError("jobs on %s are submitted in the login window ('login %s' shows how to open it); "
+                            "then attach here: attach %s JOB NODE PORT KEY" % (site.name, site.name, site.name))
     if site.scheduler != "slurm":
         raise L.LaunchError("scheduler '%s' is not supported yet" % site.scheduler)
     if not L.reachable(site.ssh):
@@ -337,6 +342,9 @@ def wait_until_up(site, job, wait_secs=21600, log=print, output=None):
                 raise L.LaunchError("local job %s ended before the server came up; see %s" % (job.id, job.out))
             time.sleep(0.5)
         raise L.LaunchError("timed out waiting for %s" % job.id)
+    if site.by_hand or not job.out:
+        raise L.LaunchError("job %s was attached by hand and is %s; when its server is up, attach it again: "
+                            "attach %s %s NODE PORT KEY" % (job.id, job.state, site.name, job.id))
     try:
         ip, port, node = L.wait_for_server(site.ssh, job.id, job.out, wait_secs, log=log, output=output)
     except L.LaunchError as e:
@@ -380,7 +388,9 @@ def connect(site, job, local_port=None):
     next free port above it is used. A registered forward to this job that
     still works is used as it is, so a second client (the viewer next to a
     Python session, say) does not cut off the first; one that no longer
-    works is replaced on the same local port. A job recorded as ended, by
+    works is replaced on the same local port. On a site with transport =
+    socks there is no forward: the result is the compute node itself, to be
+    reached with ``proxy=site.proxy``. A job recorded as ended, by
     whichever process found out, is refused."""
     now = find_job(job.id)
     if now is not None and now.state in TERMINAL:       # the caller's copy may be older
@@ -390,6 +400,10 @@ def connect(site, job, local_port=None):
         return "127.0.0.1", job.port
     if not job.node:
         raise L.LaunchError("job %s is %s and has no node yet; nothing to connect to" % (job.id, job.state))
+    if site.by_hand:
+        if not login_open(site):
+            raise L.LaunchError(login_closed(site))
+        return job.node, job.port       # for ccsio.Server(..., proxy=site.proxy)
     spec = L.forward_find(site.ssh, job.node, job.port)
     if spec and local_port in (None, int(spec.split(":")[0])):
         local_port = int(spec.split(":")[0])
@@ -414,13 +428,74 @@ def server(site, job, **kw):
     job's key when it has one. For scripts: ``s = jobs.server(site, job)``."""
     import ccsio
     host, port = connect(site, job)
-    return ccsio.Server(host, port, key=job.key or None, **kw)
+    return ccsio.Server(host, port, key=job.key or None, proxy=site.proxy or None, **kw)
+
+
+# -- sites whose logins the user makes (transport = socks) ----------------------
+
+def login_command(site):
+    """The ssh command that opens the login: a normal shell on the login
+    node, which also carries the connections to the jobs. Only this computer
+    can use the proxy. No shared control connection: the sites that need
+    this refuse them."""
+    return shlex.join(["ssh", "-D", site.proxy, "-o", "ExitOnForwardFailure=yes", "-o", "ControlMaster=no",
+                       "-o", "ControlPath=none", "-o", "ServerAliveInterval=60", site.ssh])
+
+
+def login_open(site):
+    """Whether something listens on the site's proxy port."""
+    import socket
+    try:
+        socket.create_connection(("127.0.0.1", site.socks_port), 2.0).close()
+        return True
+    except OSError:
+        return False
+
+
+def login_closed(site):
+    return "the login to %s is not open (nothing on %s). Run this in a terminal window and keep it open:\n  %s" \
+        % (site.name, site.proxy, login_command(site))
+
+
+def attach(site, job_id, node, port, key=""):
+    """Record a job that was started by hand and connect to it: (job, note).
+    note says why it could not be reached, "" when it answered. Refused,
+    and not recorded, when the values cannot be right or the job there does
+    not take the key."""
+    import ccsio
+    if site.scheduler == "local":
+        raise ValueError("jobs on this computer are attached by their id: attach ID")
+    if not re.match(r"^[A-Za-z0-9][\w.-]*$", job_id):
+        raise ValueError("'%s' is not a job id" % job_id)
+    if not re.match(r"^[A-Za-z0-9][A-Za-z0-9.-]*$", node):
+        raise ValueError("'%s' is not a node name" % node)
+    if not str(port).isdigit() or not 0 < int(port) < 65536:
+        raise ValueError("'%s' is not a port number" % port)
+    if key and not re.match(r"^[0-9]{%d}$" % KEY_DIGITS, key):
+        raise ValueError("the key should be %d digits; was the whole line copied?" % KEY_DIGITS)
+    job = find_job(job_id)
+    if job is None or job.site != site.name:
+        job = Job(id=job_id, site=site.name, program="job", args="", pes=0, port=int(port), out="", submitted=time.time())
+    old = find_job(job_id)
+    job.node, job.port, job.key, job.state = node, int(port), key, "up"
+    record(job)                     # connect() looks at the record
+    note = ""
+    try:
+        job.pes = server(site, job, timeout=10.0).num_pes
+    except ccsio.CcsAuthError as e:
+        disconnect(site, job)
+        save_jobs([j for j in load_jobs() if j.id != job.id] + ([old] if old else []))
+        raise L.LaunchError("the server on %s:%s refuses this key: %s" % (node, port, e))
+    except (L.LaunchError, ccsio.CcsError) as e:
+        note = str(e)
+    record(job)
+    return job, note
 
 
 def disconnect(site, job):
     """Cancel the job's forward. It stays if another live job uses it: one
     that got the same node and port after this one ended."""
-    if site.scheduler != "local" and job.forward:
+    if site.scheduler != "local" and not site.by_hand and job.forward:
         if job.forward in L.forwards(site.ssh) and not any(
                 j.forward == job.forward and j.site == job.site and j.id != job.id and j.state not in TERMINAL
                 for j in load_jobs()):
@@ -455,6 +530,8 @@ def fetch_site(name, src):
 def query_state(site, job):
     """(state, node) from the scheduler or the process, "" where unknown.
     Changes nothing, so any process may ask."""
+    if site.by_hand:
+        return "", ""
     if site.scheduler == "local":
         alive = _job_alive(job)
         return (job.state if (alive and job.state == "up") else ("running" if alive else "ended")), ""
@@ -491,6 +568,11 @@ def why_ended(site, job):
     now = find_job(job.id)
     if now is not None and now.state in TERMINAL:       # the launcher or the shell knows already
         state = now.state
+    elif site.by_hand:
+        if not login_open(site):
+            return False, "cannot be reached: the login to %s is closed ('login %s' shows the command)" \
+                % (site.name, site.name)
+        return False, "may have ended (the login window can tell: squeue -j %s)" % job.id
     else:
         try:
             state, _ = query_state(site, job)
@@ -513,7 +595,32 @@ def why_ended(site, job):
     return True, text
 
 
+def _stop_by_hand(site, job):
+    """Nothing here can cancel the job; but once its server is gone the
+    record can be closed."""
+    import ccsio
+    hint = "job %s has to be cancelled in the login window: scancel %s" % (job.id, job.id)
+    if not login_open(site):
+        raise L.LaunchError(hint)
+    try:
+        server(site, job, timeout=10.0)
+    except (ccsio.CcsTimeout, ccsio.CcsProxyError):
+        raise L.LaunchError(hint)
+    except ccsio.CcsError:
+        pass                        # nobody answers there, or another job with another key
+    else:
+        raise L.LaunchError(hint)
+    job.state = "ended"
+    record(job)
+
+
 def stop(site, job):
+    """Cancel the job. On a site with transport = socks this only closes the
+    record of a job whose server is gone, and is refused for others."""
+    if site.by_hand:
+        if job.state not in TERMINAL:
+            _stop_by_hand(site, job)
+        return
     disconnect(site, job)
     if site.scheduler == "local":
         if _job_alive(job):
@@ -584,6 +691,8 @@ def log_tail(site, job, lines=20):
                 return "".join(f.readlines()[-lines:])
         except OSError as e:
             return str(e)
+    if site.by_hand or not job.out:
+        return "the output of job %s cannot be read from here; look at it in the login window" % job.id
     return L.ssh(site.ssh, "tail -n %d %s 2>&1" % (lines, job.out), check=False)
 
 

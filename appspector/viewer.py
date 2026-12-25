@@ -40,6 +40,8 @@ import colorsys
 
 from ccsio import liveviz, objload, perf
 
+from . import graphpane
+
 PALETTE = ["#4e79a7", "#f28e2b", "#e15759", "#76b7b2", "#59a14f", "#edc948",
            "#b07aa1", "#ff9da7", "#9c755f", "#bab0ac", "#1f77b4", "#aec7e8",
            "#ffbb78", "#98df8a", "#ff9896", "#c5b0d5"]
@@ -259,6 +261,11 @@ class Viewer:
                                 command=self.redraw_bottom)
             b.pack(side=tk.LEFT, padx=6)
             self.view_buttons[value] = b
+        # packed only when the job answers gtInfo (graphpane.py)
+        self.graph_button = ttk.Radiobutton(controls, text="Graph", value="graph", variable=self.view,
+                                            command=self.redraw_bottom)
+        self.graph_choice = ttk.Combobox(controls, state="readonly", width=36)
+        self.graph_choice.bind("<<ComboboxSelected>>", self.on_graph_choice)
         self.per_process = tk.BooleanVar(value=False)
         ttk.Checkbutton(controls, text="per process", variable=self.per_process,
                         command=self.redraw_bottom).pack(side=tk.LEFT, padx=2)
@@ -288,7 +295,11 @@ class Viewer:
         self.names = perf.read_sts_entries(args.sts) if args.sts else {}
         self.image_q, self.perf_q = queue.Queue(), queue.Queue()
         self.msg_q = queue.Queue()      # (status_line method, text) from worker threads
-        self.image_poller = self.perf_poller = None
+        self.image_poller = self.perf_poller = self.graph_poller = None
+        self.graph_q = queue.Queue()
+        self.graph_feed = None
+        self.graph_shown = False        # read by the worker: no graph requests while another view is up
+        self.graph_state = ([], None, None, "waiting for the job")      # GraphFeed.tick
         self.server = self.config = None
         self.stopped = False            # polling given up: the job is gone, or another one answers
         self.last_reply = time.monotonic()      # set by the workers after each good reply
@@ -336,6 +347,12 @@ class Viewer:
                 self.perf_poller = Poller(self.fetch_loads, self.args.perf_ms / 1000.0, self.perf_q,
                                           adaptive=False)    # see Pacer: never paced
                 self.perf_poller.start()
+            feed = graphpane.GraphFeed(self.server, self.args.timeout)
+            if feed.probe():
+                self.graph_feed = feed
+                self.graph_poller = Poller(self.fetch_graph, 1.0, self.graph_q, adaptive=False)
+                self.graph_poller.start()
+                msg += "; graphs"
             self.msg_q.put((self.status_line.alert, msg))
         except Exception as e:
             text = "error: %s" % e
@@ -408,6 +425,13 @@ class Viewer:
                 self.has_ep_stream = False
         return (snap, sd)
 
+    def fetch_graph(self):
+        if not self.graph_shown:
+            return None
+        r = self.graph_feed.tick()
+        self.last_reply = time.monotonic()
+        return r
+
     def fetch_image(self):
         w, h = (max(1, v) for v in self.image_size)   # no Tk calls off the UI thread
         if self.jpeg is not None:
@@ -478,6 +502,11 @@ class Viewer:
                 self.add_perf(self.perf_q.get_nowait())
         except queue.Empty:
             pass
+        try:
+            while True:
+                self.add_graph(self.graph_q.get_nowait())
+        except queue.Empty:
+            pass
         self.drain_id = self.root.after(50, self.drain)
 
     def connect_failed(self, text):
@@ -514,11 +543,13 @@ class Viewer:
         else:
             self.status_line.alert(self.describe(what, e))
 
+    def pollers(self):
+        return [p for p in (self.image_poller, self.perf_poller, self.graph_poller) if p is not None]
+
     def stop_polling(self, text):
         self.stopped = True
-        for p in (self.image_poller, self.perf_poller):
-            if p is not None:
-                p.stop.set()
+        for p in self.pollers():
+            p.stop.set()
         self.status_line.alert(text)
         self.show_reconnect()
 
@@ -526,11 +557,11 @@ class Viewer:
         """The Reconnect button: the same host, port and key again, e.g.
         after the forward has been restored."""
         self.reconnect_button.pack_forget()
-        old = [p for p in (self.image_poller, self.perf_poller) if p is not None]
+        old = self.pollers()
         for p in old:
             p.stop.set()
-        self.image_poller = self.perf_poller = None
-        self.image_q, self.perf_q = queue.Queue(), queue.Queue()    # drop the old pollers' leftovers
+        self.image_poller = self.perf_poller = self.graph_poller = None
+        self.image_q, self.perf_q, self.graph_q = queue.Queue(), queue.Queue(), queue.Queue()  # without leftovers
         self.stopped = False
         self.prev_snapshot = None
         for b in self.view_buttons.values():
@@ -593,10 +624,41 @@ class Viewer:
             if "objects" in off and "grid" in off:
                 off = [n for n in off if n not in ("objects", "grid")] + ["objects+grid"]
             self.status_line.notice("; ".join(PANE_MISSING[n] for n in off))
-        self.redraw_bottom()
+        if self.view.get() != "graph":
+            self.redraw_bottom()
+
+    def add_graph(self, r):
+        if not self.graph_button.winfo_manager():       # the first result: the job has graphs to show
+            self.graph_button.pack(side=tk.LEFT, padx=6, after=self.view_buttons["grid"])
+        if r is None:
+            return
+        if isinstance(r, Exception):
+            self.poll_failed("graph", r)
+            return
+        old, self.graph_state = self.graph_state, r
+        graphs, g = r[0], r[1]
+        if graphs != old[0]:
+            self.graph_choice.configure(values=[graphpane.label(x) for x in graphs])
+        self.graph_choice.set(graphpane.label(g) if g else "")
+        if self.graph_shown and r != old:               # redrawing would drop a hover label
+            self.redraw_bottom()
+
+    def on_graph_choice(self, event=None):
+        i = self.graph_choice.current()
+        if i >= 0 and self.graph_feed is not None:
+            self.graph_feed.selected = self.graph_state[0][i]["graph"]
+        self.graph_choice.selection_clear()
 
     def redraw_bottom(self):
-        if self.view.get() == "ep":
+        self.graph_shown = self.view.get() == "graph"
+        if self.graph_shown != bool(self.graph_choice.winfo_manager()):
+            if self.graph_shown:
+                self.graph_choice.pack(side=tk.LEFT, padx=2, after=self.graph_button)
+            else:
+                self.graph_choice.pack_forget()
+        if self.graph_shown:
+            graphpane.draw(self.perf_canvas, *canvas_size(self.perf_canvas), *self.graph_state[1:])
+        elif self.view.get() == "ep":
             self.draw_perf()
         elif self.intervals >= 2:          # the first difference has no time span
             if self.view.get() == "grid":
@@ -746,13 +808,11 @@ class Viewer:
                 ly += 14
 
     def close(self):
-        for p in (self.image_poller, self.perf_poller):
-            if p is not None:
-                p.stop.set()
-        for p in (self.image_poller, self.perf_poller):
-            if p is not None:
-                p.fn = None
-                p.join(timeout=2.0)
+        for p in self.pollers():
+            p.stop.set()
+        for p in self.pollers():
+            p.fn = None
+            p.join(timeout=2.0)
         self.root.after_cancel(self.drain_id)     # else Tcl complains about a dead drain at exit
         self.root.destroy()
 

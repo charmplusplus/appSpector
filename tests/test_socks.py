@@ -197,7 +197,7 @@ class AttachTests(SocksSite):
         for line, text in (("far 77 node1 1234 0102", "32 digits"), ("far 77 node1 99999", "port"),
                            ("far 77 -oX 1234", "node name"), ("far 7;7 node1 1234", "job id"),
                            ("nosuch 77 node1 1234", "no site"), ("local 77 node1 1234", "attach ID"),
-                           ("far 77", "usage"), ("far 77 node1 1234 1 2", "usage")):
+                           ("far 77", "usage"), ("far 77 node1 1234 1 2", "no program"), ("far 77 node1 1234 1 2 3", "usage")):
             self.said.clear()
             self.sh.onecmd("attach " + line)
             self.assertIn(text, self.said[-1])

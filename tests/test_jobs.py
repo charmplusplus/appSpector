@@ -183,7 +183,7 @@ class AuthTests(unittest.TestCase):
         sent = []
         saved = (L.reachable, L.ssh, L.submit, J.JOBS_FILE)
         L.reachable = lambda alias: True
-        L.ssh = lambda alias, cmd, **kw: sent.append(cmd) or ""
+        L.ssh = lambda alias, cmd, stdin=None, **kw: self.assertNotIn("++server-auth", cmd) or sent.append(stdin) or ""
         L.submit = lambda alias, script: "4242"
         J.JOBS_FILE = os.path.join(tmp, "jobs.json")
         try:

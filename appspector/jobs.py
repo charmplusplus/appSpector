@@ -38,7 +38,7 @@ SLURM_TEMPLATE = """#!/bin/bash
 #SBATCH -J {jobname}
 #SBATCH -A {account}
 #SBATCH -p {partition}
-#SBATCH -N {nodes}
+{qosline}#SBATCH -N {nodes}
 #SBATCH --ntasks={procs}
 #SBATCH --cpus-per-task={cores_per_proc}
 {memline}#SBATCH -t {walltime}
@@ -221,7 +221,8 @@ def render_batch(site, spec, jobname="appspector", stamp=None):
     directory, command, v = spec.resolve(site, stamp)
     out = "%s/jobs/%s-%%j.out" % (site.work, spec.program or "job")
     script = SLURM_TEMPLATE.format(
-        jobname=jobname, account=site.account, partition=site.partition, nodes=v["nodes"], procs=v["procs"],
+        jobname=jobname, account=site.account, partition=site.partition,
+        qosline=("#SBATCH -q %s\n" % site.qos) if site.qos else "", nodes=v["nodes"], procs=v["procs"],
         cores_per_proc=v["cores_per_proc"], memline=("#SBATCH --mem=%s\n" % v["mem"]) if v["mem"] else "",
         walltime=v["walltime"], out=out,
         program=spec.program or command.split()[0], site=site.name, when=time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -262,7 +263,8 @@ def start(site, spec, log=print):
     script, out_tmpl, v = render_batch(site, spec, jobname="as-" + (spec.program or "job")[:12], stamp=stamp)
     remote_script = "%s/jobs/%s-%s.sbatch" % (site.work, spec.program or "job", stamp)
     key = new_key() if v["keyfile"] else ""
-    L.ssh(site.ssh, remote_write_command(site.work, remote_script, script, v["keyfile"], key))
+    # through stdin: a command line, with the key in it, would show in `ps` on the login node
+    L.ssh(site.ssh, "bash -s", stdin=remote_write_command(site.work, remote_script, script, v["keyfile"], key))
     job_id = L.submit(site.ssh, remote_script)
     job = Job(id=job_id, site=site.name, program=spec.program or spec.command, args=spec.args, pes=v["pes"],
               port=v["port"], out=out_tmpl.replace("%j", job_id), submitted=time.time(), script=remote_script,
@@ -469,12 +471,15 @@ def login_closed(site):
         % (site.name, site.proxy, login_command(site))
 
 
-def attach(site, job_id, node, port, key=""):
+def attach(site, job_id, node, port, key="", program=""):
     """Record a job that was started by hand and connect to it: (job, note).
     note says why it could not be reached, "" when it answered. Refused,
     and not recorded, when the values cannot be right or the job there does
-    not take the key."""
+    not take the key. program, one of the site's, supplies the viewer options."""
     import ccsio
+    if program and program not in site.programs:
+        raise ValueError("site %s has no program '%s' (known: %s)"
+                         % (site.name, program, ", ".join(sorted(site.programs)) or "none"))
     if site.scheduler == "local":
         raise ValueError("jobs on this computer are attached by their id: attach ID")
     if not re.match(r"^[A-Za-z0-9][\w.-]*$", job_id):
@@ -490,6 +495,8 @@ def attach(site, job_id, node, port, key=""):
         job = Job(id=job_id, site=site.name, program="job", args="", pes=0, port=int(port), out="", submitted=time.time())
     old = find_job(job_id)
     job.node, job.port, job.key, job.state = node, int(port), key, "up"
+    if program:
+        job.program, job.viewer_args = program, site.programs[program].viewer_args
     record(job)                     # connect() looks at the record
     note = ""
     try:
@@ -562,7 +569,7 @@ def query_state(site, job):
     st = text[0].lower().split("+")[0]        # "CANCELLED by 123" / "COMPLETED+" -> cancelled / completed
     if st == "by":
         st = "cancelled"
-    return ("up" if (job.state == "up" and st == "running") else st), (text[1] if len(text) > 1 and st == "running" else "")
+    return ("up" if (job.state == "up" and st == "running") else st), (L.first_node(text[1]) if len(text) > 1 and st == "running" else "")
 
 
 def status(site, job):

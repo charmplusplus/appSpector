@@ -33,12 +33,13 @@ WORK=${APPSPECTOR_WORK:-$WORK_DEFAULT}
 BRANCH=${APPSPECTOR_BRANCH:-recharm}
 PARTITION=${APPSPECTOR_PARTITION:-$PARTITION_DEFAULT}
 ACCOUNT=${APPSPECTOR_ACCOUNT:-$ACCOUNT_DEFAULT}
-JOBS=${APPSPECTOR_JOBS:-16}
+JOBS=${APPSPECTOR_JOBS:-${JOBS_DEFAULT:-16}}
 PORT=${APPSPECTOR_PORT:-1234}
 MEM=${APPSPECTOR_MEM-$MEM_DEFAULT}
 SPARE_CORES=${APPSPECTOR_SPARE_CORES:-${SPARE_CORES_DEFAULT:-0}}
 WALLTIME=${APPSPECTOR_WALLTIME:-${WALLTIME_DEFAULT:-00:10:00}}
 CHARM_EXTRA=${CHARM_EXTRA_FLAGS:+ $CHARM_EXTRA_FLAGS}
+declare -F charm_build_args > /dev/null || charm_build_args() { CHARM_BUILD_ARGS=(); }   # an env file may define it: extra ./build options
 step() { echo "== $(date +%H:%M:%S) $*"; }
 
 mkdir -p "$WORK"
@@ -68,8 +69,9 @@ else
   cd "$WORK/charm" && git log -1 --oneline
 
   step "charm build (tracing on, about 6 minutes)"
+  charm_build_args
   if [ ! -x "$CBUILD/bin/charmc" ]; then
-    ./build charm++ reconverse-linux-x86_64 --with-production --enable-tracing -j$JOBS > "$WORK/charm-build.log" 2>&1 \
+    ./build charm++ reconverse-linux-x86_64 --with-production --enable-tracing -j$JOBS ${CHARM_BUILD_ARGS[@]+"${CHARM_BUILD_ARGS[@]}"} > "$WORK/charm-build.log" 2>&1 \
       || { echo "charm build failed; see $WORK/charm-build.log"; tail -5 "$WORK/charm-build.log"; exit 1; }
   fi
   step "ck-libs (liveViz)"
@@ -144,7 +146,8 @@ cat > "$WORK/site.ini" <<EOS
 [site]
 scheduler = slurm
 ssh = $SITE_SSH
-work = $WORK
+${TRANSPORT:+transport = $TRANSPORT
+}work = $WORK
 appspector = $REPO
 env = {work}/env.sh
 account = $ACCOUNT
@@ -167,9 +170,29 @@ wave2d = $EXAMPLES_WAVE | ./wave2d-demo {args} +pe {pes}${CHARM_EXTRA} ++server 
 ccstest = $EXAMPLES_CCS | ./server {args} +pe {pes} ++server ++server-port {port}
 EOS
 
+step "appspector-run, to start a job from this machine"
+PYTHON=$(command -v python3)
+"$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 9))' || echo "WARNING: $PYTHON is older than 3.9; appspector-run needs 3.9"
+cat > "$WORK/appspector-run" <<EOS
+#!/bin/bash
+# written by cluster/setup.sh; see appspector/here.py
+PYTHONPATH=$REPO exec $PYTHON -m appspector.here $WORK/site.ini $SITE "\$@"
+EOS
+chmod +x "$WORK/appspector-run"
+
 step "done"
 echo "work dir:  $WORK"
 echo "site file: $WORK/site.ini"
+if [ "${TRANSPORT:-}" = socks ]; then
+  # every ssh asks for a passcode: appSpector cannot fetch the file or submit jobs from the laptop
+  echo "on your laptop, once (asks for a passcode):"
+  echo "  mkdir -p ~/.appspector/sites"
+  echo "  scp $SITE_SSH:$WORK/site.ini ~/.appspector/sites/$SITE.ini"
+  echo "  python3 -m appspector login $SITE        (prints the ssh command to use from now on)"
+  echo "then start a job here, in that login window:"
+  echo "  $WORK/appspector-run pfield -k 16"
+  exit 0
+fi
 echo "on your laptop:"
 echo "  python3 -m appspector   ->  site fetch $SITE $SITE_SSH:$WORK/site.ini   (once)"
 if [ "$CFD2D_BUILT" -eq 1 ]; then

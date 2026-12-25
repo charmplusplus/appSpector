@@ -20,7 +20,7 @@ Shell commands:
     jobs [all] | status [ID] | log [ID] | attach ID | stop [ID]   jobs: live ones; jobs all: ended ones too
     view [ID]                                           open the viewer window on the job
     login [SITE]                                        the ssh command that opens a site with transport = socks
-    attach SITE JOB NODE PORT [KEY]                     a job that was started by hand on the cluster
+    attach SITE JOB NODE PORT [KEY] [PROGRAM]                     a job that was started by hand on the cluster
     steer [list] | steer NAME [ARGS] [K=V] | steer eval SOURCE   call what a charm4py job exposes (charm4py.steer)
     quit
 """
@@ -328,7 +328,7 @@ Jobs start with ++server-auth and a fresh key by default ('auth = no' in the sit
 
     def do_attach(self, arg):
         """attach ID: make a recorded job current (and wait for it if it is not up yet).
-attach SITE JOB NODE PORT [KEY]: a job started by hand on the cluster: its Slurm id, the node and port of its
+attach SITE JOB NODE PORT [KEY] [PROGRAM]: a job started by hand on the cluster: its Slurm id, the node and port of its
 CCS server, and its ++server-auth key (left out for a job without one). The key is not kept in the history."""
         words = arg.split()
         if len(words) > 1:
@@ -348,12 +348,14 @@ CCS server, and its ++server-auth key (left out for a job without one). The key 
 
     def attach_by_hand(self, words):
         """True when the job was recorded and answers."""
-        if not 4 <= len(words) <= 5:
-            self.say("usage: attach ID, or attach SITE JOB NODE PORT [KEY]")
+        if not 4 <= len(words) <= 6:
+            self.say("usage: attach ID, or attach SITE JOB NODE PORT [KEY] [PROGRAM]")
             return False
         try:
             site = S.load_site(words[0])
-            job, note = J.attach(site, *words[1:])
+            rest = words[4:]        # KEY PROGRAM, or one of them: a key is a number
+            key = rest.pop(0) if rest and (len(rest) == 2 or rest[0][0].isdigit()) else ""
+            job, note = J.attach(site, *words[1:4], key=key, program=rest[0] if rest else "")
         except (KeyError, ValueError, L.LaunchError) as e:
             self.say("not attached: %s" % hide_key(str(e.args[0] if e.args else e)))
             return False
@@ -549,14 +551,14 @@ def steer_one_shot(words):
 
 
 def attach_one_shot(words):
-    """appspector attach SITE JOB NODE PORT: the key is asked for, because
+    """appspector attach SITE JOB NODE PORT [PROGRAM]: the key is asked for, because
     the terminal's shell would keep a command line in its history file."""
-    usage = "usage: %s attach SITE JOB NODE PORT   (it then asks for the key)" % command_name("appspector", "appspector")
-    if len(words) == 5:
+    usage = "usage: %s attach SITE JOB NODE PORT [PROGRAM]   (it then asks for the key)" % command_name("appspector", "appspector")
+    if any(w[0].isdigit() for w in words[4:] if w):
         print("appspector: leave the key off the command line, where the terminal's history keeps it; "
               "it is asked for next time you run this without it", file=sys.stderr)
         return 2
-    if len(words) != 4:
+    if not 4 <= len(words) <= 5:
         print(usage, file=sys.stderr)
         return 2
     if sys.stdin.isatty():
@@ -564,7 +566,7 @@ def attach_one_shot(words):
         key = getpass.getpass("key of the job (not shown; just Enter if it has none): ").strip()
     else:
         key = sys.stdin.readline().strip()
-    return 0 if Shell().attach_by_hand(words + ([key] if key else [])) else 1
+    return 0 if Shell().attach_by_hand(words[:4] + ([key] if key else []) + words[4:]) else 1
 
 
 def main(argv=None):

@@ -36,10 +36,17 @@ import collections
 import math
 import queue
 import struct
+import sys
 import threading
 import time
-import tkinter as tk
-from tkinter import ttk
+try:
+    import tkinter as tk
+    from tkinter import ttk
+except ImportError as e:
+    if __name__ == "__main__":
+        from appspector import no_tkinter
+        sys.exit(no_tkinter(e))
+    raise
 
 import ccsio
 import colorsys
@@ -905,7 +912,7 @@ def jpeg_quality(s):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="python -m appspector.viewer", description=__doc__,
+    ap = argparse.ArgumentParser(prog="python3 -m appspector.viewer", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("host")
     ap.add_argument("port", type=int)

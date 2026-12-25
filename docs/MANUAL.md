@@ -56,6 +56,10 @@ This adds three commands that work from any directory:
 | `appspector-gui` | `python3 -m appspector --gui` |
 | `ccsio` | `python3 -m ccsio` (send one CCS request) |
 
+If the shell does not find the commands, pip put them in a directory that
+is not on your PATH (it prints a warning naming it). Install in a virtual
+environment, add that directory to PATH, or use the `python3 -m` forms.
+
 With `-e` the commands run the code in the checkout, so `git pull` updates
 them; it needs pip 21.3 or newer (`python3 -m pip install --upgrade pip`). Without a checkout, enough for watching cluster jobs:
 

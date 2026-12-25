@@ -18,7 +18,7 @@ jpeg = ["pillow"]                       # --jpeg images, saving images, Image.to
 
 [project.scripts]
 appspector = "appspector.__main__:main"
-appspector-gui = "appspector.gui:main"
+appspector-gui = "appspector.__main__:gui"
 ccsio = "ccsio.__main__:main"
 
 [project.urls]
@@ -36,9 +36,10 @@ ccsio = "ccsio"
 appspector = "appspector"
 "appspector.manifests" = "apps"
 
+# Site files are named one by one: a checkout can hold private ones that git ignores.
 [tool.setuptools.package-data]
 appspector = ["sites/local.ini"]
 "appspector.manifests" = ["*/params.json"]
 
 [tool.setuptools.dynamic]
-version = {attr = "appspector.__version__"}
+version = {attr = "ccsio.__version__"}

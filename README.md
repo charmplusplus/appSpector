@@ -42,7 +42,8 @@ typed controls, presets, and live toolbar actions in `--gui`).
    ```
 
    Optional: `python3 -m pip install -e .` in the checkout adds the
-   commands `appspector`, `appspector-gui` and `ccsio`.
+   commands `appspector`, `appspector-gui` and `ccsio` (needs pip 21.3 or
+   newer; see [docs/MANUAL.md](docs/MANUAL.md#optional-install-with-pip)).
 
 3. **Launch and watch live** (pick a preset or adjust PEs/parameters, then
    click **Launch & View**; closing the viewer stops the tunnel and cancels

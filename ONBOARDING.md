@@ -38,7 +38,7 @@ The Charm++ handlers the viewer relies on are listed in the manual under
 - `tests/check_package.sh [PYTHON]`: builds the pip package, installs it
   into temporary virtual environments (a wheel and `-e`) and runs its
   commands. Run it after changing `pyproject.toml` or adding a module, a
-  site file or an `apps/*/params.json`. Needs the network.
+  built-in site file (also listed in `pyproject.toml`) or an `apps/*/params.json`. Needs the network.
 - `tests/integration_classic.sh`: builds `examples/converse/ccstest/server.C`
   from a classic Charm++ tree, runs it with `++server-port` with and
   without `++server-auth`, and drives it with the `ccsio` command line.

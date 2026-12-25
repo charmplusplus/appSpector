@@ -19,9 +19,16 @@ import shlex
 import subprocess
 import sys
 import threading
-import tkinter as tk
-from tkinter import ttk
+try:
+    import tkinter as tk
+    from tkinter import ttk
+except ImportError as e:
+    if __name__ == "__main__":
+        from appspector import no_tkinter
+        sys.exit(no_tkinter(e))
+    raise
 
+from . import command_name
 from . import jobs as J
 from . import launch as L
 from . import params as P
@@ -736,7 +743,7 @@ class AppSpectorGUI:
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="python3 -m appspector.gui", description=__doc__)
+    ap = argparse.ArgumentParser(prog=command_name("appspector-gui", "appspector.gui"), description=__doc__)
     ap.add_argument("--site", default="local", help="initial site name (e.g. local, delta-cfd2d)")
     ap.add_argument("--program", default="", help="initial program name (e.g. cfd2d)")
     args = ap.parse_args(argv)

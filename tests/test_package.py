@@ -67,18 +67,20 @@ class EntryPointTest(unittest.TestCase):
         cmds = dict(re.findall(r'^(\S+) = "(\S+)"$', section, re.M))
         self.assertEqual(sorted(cmds), ["appspector", "appspector-gui", "ccsio"])
         for name, target in cmds.items():
-            if name == "appspector-gui":
-                try:
-                    import tkinter  # noqa: F401
-                except ImportError:
-                    continue
             mod, func = target.split(":")
             self.assertTrue(callable(getattr(importlib.import_module(mod), func)), target)
+
+    def test_no_tkinter_is_one_line(self):
+        from appspector import __main__ as M
+        with mock.patch.dict(sys.modules, {"tkinter": None}):       # makes the import fail
+            for start in (M.gui, lambda argv: M.main(["--gui"])):
+                with self.assertRaisesRegex(SystemExit, "need tkinter"):
+                    start([])
 
     def test_main_picks_shell_or_gui(self):
         from appspector import __main__ as M
         gui = mock.Mock()
-        with mock.patch.dict(sys.modules, {"appspector.gui": gui}), \
+        with mock.patch.dict(sys.modules, {"appspector.gui": gui, "tkinter": mock.Mock()}), \
              mock.patch("appspector.shell.main", return_value=0) as shell:
             M.main(["--gui", "--site", "x"])
             gui.main.assert_called_once_with(["--site", "x"])
@@ -95,17 +97,29 @@ class InstalledCopyTest(unittest.TestCase):
         self.assertEqual(S.load_site(os.path.join(S.BUILTIN_DIR, "local.ini")).work, os.path.join(ROOT, "runs"))
 
     def test_local_site_without_a_checkout(self):
-        home = tempfile.mkdtemp()
-        with mock.patch.object(S, "IN_CHECKOUT", False), mock.patch.dict(os.environ, {"HOME": home}):
+        with tempfile.TemporaryDirectory() as home, mock.patch.object(S, "IN_CHECKOUT", False), \
+             mock.patch.object(S, "USER_DIR", os.path.join(home, ".appspector", "sites")), \
+             mock.patch.dict(os.environ, {"HOME": home}):
             site = S.load_site(os.path.join(S.BUILTIN_DIR, "local.ini"))
             self.assertEqual(site.work, os.path.join(home, ".appspector", "runs"))
-            with self.assertRaisesRegex(L.LaunchError, "installed without its demo programs"):
+            with self.assertRaises(L.LaunchError) as cm:
                 J.start(site, J.JobSpec(program="pfield"))
-            # the remedy the message gives
-            ini = os.path.join(home, "local.ini")
-            with open(os.path.join(S.BUILTIN_DIR, "local.ini")) as f, open(ini, "w") as g:
-                g.write(f.read().replace("[site]\n", "[site]\nappspector = /co\n"))
-            self.assertEqual(S.load_site(ini).programs["pfield"].directory, "/co/apps/pfield")
+            # do what the message says
+            src, dst = re.search(r"copy (\S+) to (\S+), then add the line", str(cm.exception)).groups()
+            os.makedirs(os.path.dirname(dst))
+            shutil.copy(src, dst)
+            site = S.load_site("local")
+            self.assertEqual(site.path, dst)
+            with self.assertRaisesRegex(L.LaunchError, "demo programs: add the line"):   # copied, line not added yet
+                J.start(site, J.JobSpec(program="pfield"))
+            with open(dst) as f:
+                text = f.read()
+            with open(dst, "w") as f:
+                f.write(text.replace("[site]\n", "[site]\nappspector = %s/co\n" % home))
+            site = S.load_site("local")
+            self.assertEqual(site.programs["pfield"].directory, home + "/co/apps/pfield")
+            with self.assertRaisesRegex(L.LaunchError, r"\(built\?\)"):       # a checkout, not built
+                J.start(site, J.JobSpec(program="pfield"))
 
     def test_manifest_in_the_package(self):
         with tempfile.TemporaryDirectory() as td:

@@ -13,14 +13,21 @@ mkdir "$HOME" "$T/src"
 # a copy of the files git knows, so the build leaves nothing in the checkout
 (cd "$REPO" && git ls-files -co --exclude-standard -z | tar cf - --null -T -) | tar xf - -C "$T/src"
 
-"$PY" -m venv "$T/w" & "$PY" -m venv "$T/e" & wait
-"$T/w/bin/python" -m pip -q install --upgrade pip & "$T/e/bin/python" -m pip -q install --upgrade pip & wait
+venv() { "$PY" -m venv "$1" && "$1/bin/python" -m pip -q install --upgrade pip; }
+venv "$T/w" & W=$!
+venv "$T/e" & E=$!
+wait $W; wait $E                        # one at a time: a bare wait hides failures
 "$T/w/bin/python" -m pip -q wheel --no-deps -w "$T/dist" "$T/src"
 "$T/w/bin/python" -m zipfile -l "$T"/dist/*.whl | awk 'NR>1 {print $1}' | sort > "$T/list"
 cat "$T/list"
-if grep -vE '^(ccsio/[a-z_]+\.py|appspector/[a-z_]+\.py|appspector/sites/local\.ini|appspector/manifests/[a-z0-9_]+/params\.json|appspector-[0-9.]+\.dist-info/.*)$' "$T/list"; then
-  echo "FAILED: the wheel holds the files above, which do not belong in it"; exit 1
+# exactly the modules, built-in site files and manifests of the checkout, plus the metadata
+(cd "$REPO" && git ls-files -co --exclude-standard 'ccsio/*.py' 'appspector/*.py' 'appspector/sites/*.ini' 'apps/*/params.json') |
+  sed 's,^apps/,appspector/manifests/,' | sort > "$T/want"
+grep -v '^appspector-[0-9.]*\.dist-info/' "$T/list" > "$T/have" || true
+if ! diff "$T/want" "$T/have"; then
+  echo "FAILED: '<' files are missing from the wheel (see pyproject.toml), '>' files do not belong in it"; exit 1
 fi
+grep -q '\.dist-info/licenses/LICENSE$' "$T/list" || { echo "FAILED: no LICENSE in the wheel"; exit 1; }
 "$T/w/bin/python" -m pip -q install "$T"/dist/*.whl
 "$T/e/bin/python" -m pip -q install -e "$T/src"
 
@@ -43,9 +50,17 @@ for k in w:wheel e:editable; do
   B=$T/${k%%:*}/bin
   "$B/python" "$T/use.py" "${k##*:}" "$T/src"
   "$B/appspector" sites | grep -q local
-  "$B/appspector" run --help > /dev/null
-  "$B/ccsio" --help > /dev/null
-  if "$B/python" -c 'import tkinter' 2>/dev/null; then "$B/appspector-gui" --help > /dev/null; else echo "(no tkinter: appspector-gui not tried)"; fi
+  "$B/appspector" run --help | grep -q '^usage: appspector '
+  "$B/ccsio" --help | grep -q '^usage: ccsio '
+  if "$B/python" -c 'import tkinter' 2>/dev/null; then
+    "$B/appspector-gui" --help | grep -q '^usage: appspector-gui '
+  else
+    for c in "appspector-gui" "appspector --gui" "python -m appspector.viewer h 1"; do
+      if "$B/"$c 2> "$T/err"; then echo "FAILED: $c ran without tkinter"; exit 1; fi
+      grep -q 'need tkinter' "$T/err" && ! grep -q Traceback "$T/err" || { cat "$T/err"; exit 1; }
+    done
+    echo "(no tkinter: the windows say so)"
+  fi
   "$B/python" -m pip check
 done
 echo "package check passed with $("$PY" --version)"

@@ -28,6 +28,7 @@ Shell commands:
 import argparse
 import cmd
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -37,6 +38,13 @@ from . import command_name
 from . import jobs as J
 from . import launch as L
 from . import sites as S
+
+
+LONG_DIGITS = re.compile(r"\d{20,}")        # a job's key, whole or cut short
+
+
+def hide_key(text):
+    return LONG_DIGITS.sub("(key)", text)
 
 
 class Shell(cmd.Cmd):
@@ -60,9 +68,10 @@ class Shell(cmd.Cmd):
         self.steer_failed = False    # the last steer command failed (the one-shot form's exit status)
 
     def precmd(self, line):
-        """Keep a pasted `attach ... KEY` out of the history (arrow keys)."""
+        """Keep a pasted `attach ... KEY` out of the history (arrow keys),
+        also one with a word missing or mistyped."""
         words = line.split()
-        if words[:1] == ["attach"] and len(words) > 5:
+        if (words[:1] == ["attach"] and len(words) > 2) or LONG_DIGITS.search(line):
             try:
                 import readline
                 n = readline.get_current_history_length()
@@ -71,6 +80,9 @@ class Shell(cmd.Cmd):
             except (ImportError, ValueError):
                 pass
         return line
+
+    def default(self, line):
+        self.say("unknown command: %s ('help' lists them)" % hide_key(line))
 
     # -- helpers --------------------------------------------------------------
     def say(self, text):
@@ -343,7 +355,7 @@ CCS server, and its ++server-auth key (left out for a job without one). The key 
             site = S.load_site(words[0])
             job, note = J.attach(site, *words[1:])
         except (KeyError, ValueError, L.LaunchError) as e:
-            self.say("not attached: %s" % (e.args[0] if e.args else e))
+            self.say("not attached: %s" % hide_key(str(e.args[0] if e.args else e)))
             return False
         self.site, self.current = site, job
         self._steer_servers.pop(job.id, None)
@@ -390,9 +402,8 @@ entry in the site file can carry them as a third field so they apply every time.
             self.say(str(e))
             return
         extra_words = shlex.split(extra)
+        # no key here, where `ps` shows it to everyone on this computer: the viewer reads it from the job's record
         cmdline = [sys.executable, "-m", "appspector.viewer", host, str(port), "--job", job.id] + shlex.split(job.viewer_args) + extra_words
-        if job.key and not ({"-k", "--key"} & set(extra_words)):
-            cmdline += ["-k", job.key]
         self.say("viewer on %s:%d%s (close its window to come back; the job keeps running)"
                  % (host, port, ", authenticated" if job.key else ""))
         self.viewers.append(subprocess.Popen(cmdline))

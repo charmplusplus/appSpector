@@ -30,7 +30,7 @@ from typing import Optional
 
 from . import launch as L
 from . import sites as S
-from .sites import Site, save_site_text
+from .sites import Site, load_site, save_site_text, site_files
 
 JOBS_FILE = os.path.expanduser("~/.appspector/jobs.json")
 
@@ -452,6 +452,18 @@ def login_open(site):
         return False
 
 
+def login_works(site):
+    """Whether the login really carries connections now, not only listens:
+    the login node's own ssh server greets through it."""
+    import ccsio
+    from ccsio.client import open_through_proxy, parse_proxy
+    try:
+        with open_through_proxy(parse_proxy(site.proxy), "localhost", 22, 10.0) as s:
+            return s.recv(4) == b"SSH-"
+    except (ccsio.CcsError, OSError):
+        return False
+
+
 def login_closed(site):
     return "the login to %s is not open (nothing on %s). Run this in a terminal window and keep it open:\n  %s" \
         % (site.name, site.proxy, login_command(site))
@@ -516,6 +528,14 @@ def fetch_site(name, src):
         raise ValueError("'%s' cannot be a site name (letters, digits, - and _; not 'local')" % name)
     if not re.match(r"^[A-Za-z0-9_][\w.@-]*$", alias) or not re.match(r"^[\w./~$+-]+$", path):
         raise ValueError("need the cluster's ssh name and the path of site.ini there, not '%s'" % src)
+    for other in site_files():
+        try:
+            s = load_site(other)
+        except (KeyError, ValueError):
+            continue
+        if s.by_hand and (s.ssh == alias or other == name):
+            raise ValueError("%s asks for a passcode at every login, so its site file cannot be fetched from here; "
+                             "copy it by hand to %s" % (alias, site_files()[other]))
     text = L.ssh(alias, "cat %s" % path)
     cp = configparser.ConfigParser(interpolation=None)
     try:
@@ -583,7 +603,7 @@ def why_ended(site, job):
             return False, "cannot be checked (no answer from %s)" % site.ssh
         return False, "is still %s" % ("running" if state == "up" else state)
     text = ENDED.get(state, state)
-    if state in ("failed", "ended"):
+    if state in ("failed", "ended") and job.out and not site.by_hand:       # else the output is not here to read
         try:
             lines = [ln.strip() for ln in log_tail(site, job, 40).splitlines() if ln.strip()]
         except (L.LaunchError, OSError, subprocess.SubprocessError):
@@ -597,7 +617,8 @@ def why_ended(site, job):
 
 def _stop_by_hand(site, job):
     """Nothing here can cancel the job; but once its server is gone the
-    record can be closed."""
+    record can be closed. A login that is closed, stalled or just dying
+    makes the server look gone too, so the login has to prove itself."""
     import ccsio
     hint = "job %s has to be cancelled in the login window: scancel %s" % (job.id, job.id)
     if not login_open(site):
@@ -606,8 +627,12 @@ def _stop_by_hand(site, job):
         server(site, job, timeout=10.0)
     except (ccsio.CcsTimeout, ccsio.CcsProxyError):
         raise L.LaunchError(hint)
-    except ccsio.CcsError:
-        pass                        # nobody answers there, or another job with another key
+    except ccsio.CcsAuthError:
+        pass                        # another job, with another key, answers there now
+    except ccsio.CcsError as e:
+        if not login_works(site):
+            raise L.LaunchError("%s\n(its server does not answer, but neither does the login to %s, so job %s may still "
+                                "be running: %s)" % (hint, site.name, job.id, e))
     else:
         raise L.LaunchError(hint)
     job.state = "ended"

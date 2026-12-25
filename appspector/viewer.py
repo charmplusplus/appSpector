@@ -660,7 +660,8 @@ class Viewer:
             self.stop_polling("stopped: another job answers on port %d now (%s)" % (self.args.port, e))
         elif self.drops >= GONE_TRIES and time.monotonic() - self.last_reply >= GONE_SECONDS:
             self.stop_polling("stopped: %s, no reply for %.0f s (%s)"
-                              % ("the ssh login is closed" if isinstance(e, ccsio.CcsProxyError) else "the job is gone",
+                              % ("the ssh login is closed" if isinstance(e, ccsio.CcsProxyError) else
+                                 "the job's server cannot be reached" if self.args.proxy else "the job is gone",
                                  time.monotonic() - self.last_reply, e))
         else:
             self.status_line.alert(self.describe(what, e))
@@ -718,6 +719,8 @@ class Viewer:
 
     def describe(self, what, e):
         if isinstance(e, (ccsio.CcsAuthError, ccsio.CcsProxyError)):
+            return "%s: %s" % (what, e)
+        if self.args.proxy:         # a dying login looks the same for a moment
             return "%s: %s" % (what, e)
         if "refused" in str(e) or "closed" in str(e) or "lost" in str(e):
             return "%s: the job is gone (%s)" % (what, e)
@@ -1040,7 +1043,7 @@ def main(argv=None):
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("host")
     ap.add_argument("port", type=int)
-    ap.add_argument("-k", "--key")
+    ap.add_argument("-k", "--key", help="the job's ++server-auth key; with --job it comes from the job's record")
     ap.add_argument("--size", type=parse_size, default=(600, 400), help="initial image pane size, WxH")
     ap.add_argument("--image-ms", type=int, default=200, help="shortest image poll interval")
     ap.add_argument("--jpeg", type=jpeg_quality, nargs="?", const=75, metavar="QUALITY",
@@ -1076,6 +1079,8 @@ def main(argv=None):
         from .jobs import find_job
         from .sites import load_site
         args.job = find_job(args.job)       # None if there is no such record: no names, no questions
+        if args.job is not None and not args.key:
+            args.key = args.job.key or None
         if args.job is not None and not args.proxy:
             try:
                 args.proxy = load_site(args.job.site).proxy

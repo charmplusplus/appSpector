@@ -40,7 +40,7 @@ def parse_proxy(proxy):
         host, _, port = proxy.rpartition(":")
         if not host or not port.isdigit():
             raise ValueError("a proxy is HOST:PORT, not %r" % proxy)
-        proxy = host, int(port)
+        proxy = host.strip("[]"), int(port)         # [::1]:1080
     return proxy[0], int(proxy[1])
 
 
@@ -51,8 +51,12 @@ _SOCKS_ERRORS = {1: "general failure", 2: "not allowed", 3: "network unreachable
 
 def open_through_proxy(proxy, host, port, timeout=None):
     """A socket to host:port made by the SOCKS5 proxy (`ssh -D`), which also
-    looks the host name up. CcsProxyError: no usable proxy there. CcsError:
-    the proxy works but cannot reach host:port."""
+    looks the host name up. CcsProxyError: no usable proxy there.
+    CcsTimeout: the proxy took the request and then said nothing; ssh takes
+    it even when its own connection is stalled, so this tells nothing about
+    host:port. Another CcsError: refused, or closed without a reason, which
+    is how ssh reports a refusal but also how it ends when its login dies
+    (jobs.login_works tells the two apart)."""
     where = "%s:%d" % proxy
     try:
         sock = socket.create_connection(proxy, timeout)
@@ -71,12 +75,21 @@ def open_through_proxy(proxy, host, port, timeout=None):
             raise ValueError("bad host name %r" % host)
         try:
             sock.sendall(b"\x05\x01\x00\x03" + bytes([len(name)]) + name + struct.pack("!H", port))
-            _, code, _, kind = _recv_exactly(sock, 4)
+            version, code, _, kind = _recv_exactly(sock, 4)
+            if version != 5:
+                raise CcsProxyError("the program on %s is not a SOCKS5 proxy" % where)
             if code:
                 raise CcsError(_SOCKS_ERRORS.get(code, "SOCKS error %d" % code))
             # the address the proxy used: IPv4, IPv6 or a name, then a port
-            size = {1: 4, 4: 16}.get(kind)
-            _recv_exactly(sock, (_recv_exactly(sock, 1)[0] if size is None else size) + 2)
+            if kind not in (1, 3, 4):
+                raise CcsProxyError("the program on %s is not a SOCKS5 proxy (address type %d)" % (where, kind))
+            size = {1: 4, 4: 16}[kind] if kind != 3 else _recv_exactly(sock, 1)[0]
+            _recv_exactly(sock, size + 2)
+        except CcsProxyError:
+            raise
+        except (CcsTimeout, socket.timeout) as e:
+            raise CcsTimeout("no answer about %s:%d from the proxy on %s: the ssh login is stalled, or the node does "
+                             "not respond (%s)" % (host, port, where, e))
         except (CcsError, OSError) as e:
             raise CcsError("cannot connect to %s:%d through the proxy on %s: %s" % (host, port, where, e))
     except BaseException:

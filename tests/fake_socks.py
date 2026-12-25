@@ -7,12 +7,17 @@ import threading
 
 from fake_server import _recv_exactly
 
+OK = b"\x05\x00\x00\x01" + bytes(6)
+
 
 class FakeSocks:
     def __init__(self, names=(), refuse="close", answer=b"\x05\x00"):
         """refuse: what happens when the target cannot be reached. "close":
         the connection is closed without a reply code; "late": success is
-        reported, then it is closed; a number: that reply code."""
+        reported, then it is closed; a number: that reply code.
+        login: how the ssh login behind it does. "ok"; "stall": takes a
+        request and says nothing; "reset" and "drop": ends the connection."""
+        self.login, self._stalled = "ok", threading.Event()
         self.names, self.refuse, self.answer = dict(names), refuse, answer
         self.asked = []                 # (host, port) of every request
         self._conns = []
@@ -25,6 +30,7 @@ class FakeSocks:
         threading.Thread(target=self._serve, daemon=True).start()
 
     def close(self):
+        self._stalled.set()
         try:
             self._sock.shutdown(socket.SHUT_RDWR)
         except OSError:
@@ -40,7 +46,7 @@ class FakeSocks:
             threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
 
     def _handle(self, conn):
-        ok = b"\x05\x00\x00\x01" + bytes(6)
+        ok = OK
         with conn:
             try:
                 _, n = _recv_exactly(conn, 2)
@@ -51,6 +57,15 @@ class FakeSocks:
                 host = _recv_exactly(conn, size).decode()
                 (port,) = struct.unpack("!H", _recv_exactly(conn, 2))
                 self.asked.append((host, port))
+                if self.login == "stall":
+                    self._stalled.wait(30)
+                if self.login == "reset":
+                    conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                if self.login != "ok":
+                    return
+                if (host, port) == ("localhost", 22):       # the login node's own ssh server
+                    conn.sendall(ok + b"SSH-2.0-fake\r\n")
+                    return
                 try:
                     far = socket.create_connection((self.names[host], port), 5)
                 except (KeyError, OSError):

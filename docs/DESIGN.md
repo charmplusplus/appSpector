@@ -194,7 +194,7 @@ service, which is step 6 when it comes.
      command line in the batch script. The key is also stored in the
      laptop's job record (`~/.appspector/jobs.json`, kept mode 600), so a
      later shell, `attach` and `view` have it without asking. `view`
-     passes it to the viewer as `-k`; `connect()` returns it beside host
+     has the viewer read it from that record; `connect()` returns it beside host
      and port for scripts. Local jobs get the same treatment (key file in
      `runs/`), which also protects a job on a shared workstation.
    - **Scope.** The handshake authenticates each request; it does not

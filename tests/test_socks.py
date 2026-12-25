@@ -70,6 +70,10 @@ class SocksClientTests(unittest.TestCase):
                 self.assertNotIsInstance(e.exception, ccsio.CcsProxyError)
                 self.assertIn("cannot connect to %s:%d through the proxy" % (host, dead), str(e.exception))
                 self.assertIn(text, str(e.exception))
+        stalled = self.proxy()
+        stalled.login = "stall"
+        with self.assertRaises(ccsio.CcsTimeout):
+            ccsio.Server("node1", self.job.port, key=KEY, timeout=0.3, proxy=stalled.address)
         for key in (KEY, None):                 # success reported before the connection was tried
             with self.assertRaises(ccsio.CcsNoReply):
                 ccsio.Server("node1", dead, key=key, timeout=5, proxy=self.proxy(refuse="late").address)
@@ -81,11 +85,15 @@ class SocksClientTests(unittest.TestCase):
         with self.assertRaises(ccsio.CcsProxyError) as e:
             ccsio.Server("node1", self.job.port, timeout=5, proxy=self.proxy(answer=b"\x05\xff").address)
         self.assertIn("not a SOCKS5 proxy", str(e.exception))
+        for reply in (b"\x05\x00\x00\x09" + bytes(6), b"\x04\x00\x00\x01" + bytes(6)):       # address type, version
+            with mock.patch("fake_socks.OK", reply), self.assertRaises(ccsio.CcsProxyError):
+                ccsio.Server("node1", self.job.port, timeout=5, proxy=self.proxy().address)
         with self.assertRaises(ccsio.CcsProxyError):         # a CCS server on that port: closes
             ccsio.Server("node1", 1, timeout=2, proxy=("127.0.0.1", self.job.port))
 
     def test_proxy_address(self):
         self.assertEqual(parse_proxy("127.0.0.1:80"), ("127.0.0.1", 80))
+        self.assertEqual(parse_proxy("[::1]:1080"), ("::1", 1080))
         for bad in ("18080", "localhost:", "a:b"):
             with self.assertRaises(ValueError):
                 parse_proxy(bad)
@@ -227,10 +235,24 @@ class AttachTests(SocksSite):
         with mock.patch.dict(sys.modules, readline=fake):
             self.assertEqual(self.sh.precmd(history[-1]), "attach far 77 node1 1234 " + KEY)
             self.assertEqual(history, ["site far"])
-            for line in ("attach 77", "attach far 77 node1 1234"):
+            for line in ("attach far 79 node1 " + KEY, "attach 80 node1 1234 " + KEY, "atach far 77 node1 1234 " + KEY,
+                         "attach far 77 node1 1234 " + KEY[:25], "  attach far 77 node1 1234 x"):
+                history.append(line)
+                self.sh.precmd(line)
+                self.assertEqual(history, ["site far"], line)
+            for line in ("attach 77", "steer set 0.30000000000000004"):
                 history.append(line)
                 self.sh.precmd(line)
                 self.assertEqual(history[-1], line)
+
+    def test_mistyped_lines_do_not_show_the_key(self):
+        for line in ("attach far 79 node1 " + KEY, "attach 80 node1 1234 " + KEY, "attach far 77 node1 1234 5 " + KEY,
+                     "attach far 77 node1 1234 " + KEY[:-1], "atach far 77 node1 1234 " + KEY):
+            self.said.clear()
+            self.sh.onecmd(line)
+            self.assertTrue(self.said, line)
+            self.assertNotIn(KEY[:20], "".join(self.said))
+        self.assertEqual(J.load_jobs(), [])
 
     def test_one_shot(self):
         words = ["attach", "far", "77", "node1", str(self.job.port)]
@@ -296,6 +318,32 @@ class NoSshTests(SocksSite):
         self.assertIn("ended", self.said[-1])
         self.assertEqual((J.find_job("77").state, J.find_job("77").port), ("ended", port))
 
+    def test_a_failing_login_does_not_end_the_job(self):
+        self.attach()
+        server = J.server
+        with mock.patch.object(J, "server", side_effect=lambda s, j, **kw: server(s, j, timeout=0.5)):
+            for how in ("stall", "reset", "drop"):
+                self.login.login = how
+                self.said.clear()
+                self.sh.onecmd("stop")
+                self.assertIn("scancel 77", self.said[-1], how)
+                self.assertEqual(J.find_job("77").state, "up", how)
+        self.login.login = "ok"
+        self.assertTrue(J.login_works(self.site))
+        self.assertEqual(J.server(self.site, J.find_job("77")).num_pes, 4)
+
+    def test_ended_job_has_no_output_here(self):
+        self.attach()
+        job = J.find_job("77")
+        job.state = "ended"
+        J.record(job)
+        self.assertEqual(J.why_ended(self.site, job), (True, "ended"))
+
+    def test_fetch_is_refused(self):
+        for name, src in (("far", "elsewhere:/w/site.ini"), ("new", self.site.ssh + ":/w/site.ini")):
+            with self.assertRaisesRegex(ValueError, "by hand"):
+                J.fetch_site(name, src)
+
     def test_why_ended(self):
         self.attach()
         job = J.find_job("77")
@@ -347,9 +395,9 @@ class ViewerTests(SocksSite):
         viewers = []
         with mock.patch.object(V.tk, "Tk", return_value=root), mock.patch.object(root, "mainloop"), \
                 mock.patch.object(V, "Viewer", side_effect=lambda r, a, C=V.Viewer: viewers.append(C(r, a))):
-            V.main(["node1", str(self.job.port), "-k", KEY, "--job", "77", "--no-image", "--no-perf", "--timeout", "3"])
+            V.main(["node1", str(self.job.port), "--job", "77", "--no-image", "--no-perf", "--timeout", "3"])
         v = viewers[0]
-        self.assertEqual(v.args.proxy, self.login.address)
+        self.assertEqual((v.args.proxy, v.args.key), (self.login.address, KEY))        # both from the record
 
         def until(cond):
             t0 = time.time()

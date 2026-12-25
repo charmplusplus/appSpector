@@ -351,7 +351,7 @@ appspector> quit                                # the job keeps running; 'stop' 
 | `login [SITE]` | the ssh command that opens a site with `transport = socks` ([A cluster that asks for a passcode at every login](#a-cluster-that-asks-for-a-passcode-at-every-login)) |
 | `view [ID] [-- VIEWER-ARGS]` | open the viewer on the job (registers the port forward first, or shares the one already in place for this job) |
 | `steer [list]`, `steer NAME [ARGS] [K=V]`, `steer eval SOURCE` | call a function a charm4py job exposes (see [Steering a charm4py program](#steering-a-charm4py-program)) |
-| `stop [ID]` | cancel the job and its forward. With `transport = socks`, cancel it in the login window (`scancel ID`); `stop` then closes its record here |
+| `stop [ID]` | cancel the job and its forward. With `transport = socks`, cancel it in the login window (`scancel ID`); `stop` then closes its record here, once the job's server is gone and the login is seen to work |
 | `quit` | leave the shell; running jobs keep running |
 
 `help COMMAND` explains any command. Commands that take `[ID]` use the
@@ -373,7 +373,7 @@ Every job starts with `++server-auth` and its own key, with nothing for
 you to do. `run` draws a 32-digit key, writes it on the cluster as
 `<work dir>/jobs/<program>-<stamp>.key` (mode 600, before the job is
 submitted), appends `++server-auth <that file>` to the command, and keeps
-the key in the job record. `view` passes it to the viewer as `-k`. The
+the key in the job record. The viewer that `view` opens reads it from there. The
 key is decimal digits because the server reads the key string as decimal
 digit pairs.
 
@@ -696,6 +696,8 @@ PEs but no chares, so the bars stay empty.
 | `image: the job is gone (...)` or `perf: the job is gone (...)` | the connection was refused, closed or lost: the program ended or was stopped, or its forward is down. The viewer keeps trying for 30 seconds and meanwhile asks the scheduler about the job |
 | `stopped: the job is gone, no reply for T s (...)` | nothing answered for 30 seconds, so the viewer stopped asking. If the job is still running and only the forward was lost, press Reconnect. A job that is merely slow (requests time out) does not lead here |
 | `... no SOCKS proxy on 127.0.0.1:18080, is the ssh login open? (...)`, `stopped: the ssh login is closed, no reply for T s (...)` | the login window of a site with `transport = socks` was closed. This says nothing about the job: open it again (`login SITE`) and press Reconnect |
+| `stopped: the job's server cannot be reached, no reply for T s (...)` | the same as `the job is gone`, on a site with `transport = socks`: the program probably ended, and `squeue` in the login window tells |
+| in the login window: `channel 2: open failed: connect failed: Connection refused` (any number) | harmless: ssh reports there that a job's port did not answer, usually because the job has ended. It does not affect what you type in that window |
 | `stopped: PROGRAM ID on SITE reached its time limit` (or `ran out of memory`, `was cancelled`, `finished`, `failed; its last output: ...`) | the scheduler, or the process on the laptop, says that the job has ended. Only for viewers opened from the shell or the launcher, which know the job |
 | `stopped: no reply, but PROGRAM ID on SITE is still running; Reconnect also restores its port forward` | the scheduler still has the job, so the forward was lost or the program is stuck |
 | `stopped: another job answers on port N now (...)` | the job ended and another one, with another key, has its port: close this window |
@@ -725,7 +727,7 @@ interval and the busiest PE.
 | Option | Default | Meaning |
 |---|---|---|
 | `HOST PORT` | | where the job's CCS port is reachable |
-| `-k`, `--key KEY` | none | the `++server-auth` key |
+| `-k`, `--key KEY` | from the job's record with `--job`, else none | the `++server-auth` key. On a shared computer others can see it in the list of running programs |
 | `--size WxH` | 600x400 | initial image pane size |
 | `--image-ms N` | 200 | shortest image request interval; longer while requests are slow |
 | `--jpeg [Q]` | off (raw) | request JPEG images at quality Q, 1 to 100 (75 if Q is left out); needs Pillow and a Charm++ with libjpeg, else raw images. Put it after `HOST PORT` |

@@ -619,9 +619,8 @@ class AppSpectorGUI:
         threading.Thread(target=worker, daemon=True).start()
 
     def _viewer_command(self, host, port, job, manifest, jpeg):
+        # no key here, where `ps` shows it to everyone on this computer: the viewer reads it from the job's record
         cmd = [sys.executable, "-m", "appspector.viewer", host, str(port), "--job", job.id]
-        if job.key:
-            cmd += ["-k", job.key]
         if jpeg:
             cmd += ["--jpeg"]
         if job.viewer_args:

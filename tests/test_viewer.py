@@ -632,11 +632,38 @@ class JobGoneTests(unittest.TestCase):
         self.assertTrue(self.v.stopped)
         self.srv = FakeCcsServer(node_sizes=(2,), key=self.P.parse_key(self.KEY))
         self.srv.handlers = old.handlers
-        with mock.patch.object(jobs, "connect", return_value=("127.0.0.1", self.srv.port)) as connect:
+        with mock.patch.object(jobs, "connect", return_value=("127.0.0.1", self.srv.port)) as connect, \
+             mock.patch.object(jobs, "find_job", return_value=None):
             self.v.reconnect()
             self.until(lambda: self.v.frames > frames + 1)
             connect.assert_called_once_with("cl", self.job)
         self.assertFalse(self.v.stopped)
+
+    def test_failed_reconnect_asks_again(self):
+        """The first question is still out when Reconnect fails: its late
+        answer is about the old connection, so a new one is asked."""
+        import threading
+        from appspector import jobs
+        self.recorded_job([(False, "unused")])
+        late, asked = threading.Event(), []
+
+        def why(site, job):
+            asked.append(1)
+            if len(asked) == 1:
+                late.wait(10)
+                return False, "is still running"
+            return True, "was cancelled"
+        with mock.patch.object(jobs, "why_ended", side_effect=why), \
+             mock.patch.object(jobs, "find_job", return_value=None), \
+             mock.patch.object(jobs, "connect", side_effect=jobs.L.LaunchError("no forward")):
+            self.srv.close()
+            self.until(lambda: self.v.stopped and asked)
+            self.v.reconnect()
+            self.until(lambda: "was cancelled" in self.v.status.get())
+            late.set()
+            self.spin(0.3)
+            self.assertIn("was cancelled", self.v.status.get())
+        self.assertEqual(len(asked), 2)
 
     def test_snapshot_and_recording(self):
         tmp = tempfile.mkdtemp()

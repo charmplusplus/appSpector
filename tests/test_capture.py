@@ -63,6 +63,8 @@ class CaptureTest(unittest.TestCase):
         with mock.patch.object(C.time, "strftime", return_value="T"):
             a = C.save_snapshot(image(4, 2), os.path.join(self.tmp, "new"), "a/b 7")
             b = C.save_snapshot(image(4, 2), os.path.join(self.tmp, "new"), "a/b 7")
+            open(os.path.join(self.tmp, "r-T.gif"), "w").close()        # an earlier recording, its frames gone
+            self.assertEqual(C.new_path(self.tmp, "r"), os.path.join(self.tmp, "r-T-2"))
         self.assertEqual([os.path.basename(p) for p in (a, b)], ["a-b-7-T.png", "a-b-7-T-2.png"])
 
     def test_frames_stay_without_a_movie_tool(self):

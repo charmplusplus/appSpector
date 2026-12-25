@@ -40,16 +40,17 @@ def png_bytes(img, level=1):
 
 
 def new_path(directory, name, ext=""):
-    """DIR/NAME-YYYYMMDD-HHMMSS.EXT, not yet there; makes DIR."""
+    """DIR/NAME-YYYYMMDD-HHMMSS.EXT, not yet there, nor (for a recording,
+    without EXT) a movie of that name; makes DIR."""
     directory = os.path.expanduser(directory)
     os.makedirs(directory, exist_ok=True)
     safe = "".join(c if c.isalnum() or c in "-_." else "-" for c in name).strip("-.") or "appspector"
     base = os.path.join(directory, "%s-%s" % (safe, time.strftime("%Y%m%d-%H%M%S")))
-    path, n = base + ext, 1
-    while os.path.exists(path):
+    stem, n = base, 1
+    while any(os.path.exists(stem + e) for e in ([ext] if ext else ["", ".mp4", ".gif"])):
         n += 1
-        path = "%s-%d%s" % (base, n, ext)
-    return path
+        stem = "%s-%d" % (base, n)
+    return stem + ext
 
 
 def save_snapshot(img, directory, name):

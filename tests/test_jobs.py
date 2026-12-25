@@ -382,7 +382,7 @@ class ForwardTests(unittest.TestCase):
         self.srv = FakeCcsServer(key=parse_key(self.key))     # stands for the forward's local end
         self.added, self.cancelled = [], []
 
-        def add(site, local_port, node, remote_port):
+        def add(site, local_port, node, remote_port, job=""):
             spec = "%d:%s:%d" % (local_port, node, remote_port)
             self.added.append(spec)
             self.register(spec, *J.L.forwards(site))
@@ -430,6 +430,15 @@ class ForwardTests(unittest.TestCase):
         self.assertEqual(J.connect(self.site, self.job()), ("127.0.0.1", self.srv.port))    # the first still serves
         self.assertEqual(sorted(J.L.forwards(self.site.ssh)), sorted([first, "1235:cn2:1234"]))
 
+    def test_a_stale_copy_does_not_revive_an_ended_job(self):
+        a, stale = self.job(), self.job()
+        a.state = "cancelled"
+        J.record(a)
+        with self.assertRaisesRegex(J.L.LaunchError, "job 7 has ended \\(cancelled\\)"):
+            J.connect(self.site, stale)
+        self.assertEqual((self.added, J.find_job("7").state), ([], "cancelled"))
+        self.assertEqual(J.why_ended(self.site, self.job()), (True, "was cancelled"))   # without asking Slurm
+
     def test_disconnect_leaves_another_jobs_forward(self):
         a = self.job()
         a.forward = "1234:cn1:1234"
@@ -458,12 +467,14 @@ class ForwardRegistryTests(unittest.TestCase):
 
     def setUp(self):
         self.calls, self.master = [], True
+        self.ps = "ssh -f -N -o BatchMode=yes -L 1235:cn1:1234 anvil\n"
         L = J.L
 
         def run(cmd, **kw):
-            self.calls.append(" ".join(cmd))
+            if cmd[0] != "ps":
+                self.calls.append(" ".join(cmd))
             return mock.Mock(returncode=0 if cmd[:3] != ["ssh", "-O", "check"] or self.master else 255,
-                             stdout="4242\n" if cmd[0] == "pgrep" else "", stderr="")
+                             stdout={"pgrep": "4242\n", "ps": self.ps}.get(cmd[0], ""), stderr="")
         for p in (mock.patch.object(L, "FWD_FILE", os.path.join(tempfile.mkdtemp(), "fwd")),
                   mock.patch.object(L.subprocess, "run", side_effect=run),
                   mock.patch.object(L.os, "kill", side_effect=lambda pid, sig: self.calls.append("kill %d" % pid))):
@@ -486,6 +497,49 @@ class ForwardRegistryTests(unittest.TestCase):
         self.assertEqual(self.calls[1:], ["kill 4242"])
         self.assertEqual(L.forwards("delta") + L.forwards("anvil"), [])
 
+    def test_a_reused_pid_is_not_killed(self):
+        L, self.master = J.L, False
+        spec = L.forward_add("anvil", 1235, "cn1", 1234)
+        self.ps = "sleep 300\n"
+        L.forward_cancel("anvil", spec)
+        self.assertNotIn("kill 4242", self.calls)
+        self.assertEqual(L.forwards("anvil"), [])
+
+    def launch(self, *argv):
+        """launch.main() with the cluster's side faked; returns its output."""
+        import contextlib
+        import io
+        out = io.StringIO()
+        with mock.patch.object(J.L, "ssh", return_value=""), \
+             mock.patch.object(J.L, "wait_for_server", return_value=("10.0.0.1", 1234, "n1")), \
+             mock.patch.object(J.L, "Server"), \
+             mock.patch.object(J, "JOBS_FILE", os.path.join(os.path.dirname(J.L.FWD_FILE), "jobs.json")), \
+             contextlib.redirect_stdout(out):
+            self.assertEqual(J.L.main(list(argv)), 0)
+        return out.getvalue()
+
+    def test_launch_stop_leaves_other_jobs_on_the_node(self):
+        L = J.L
+        L.forward_add("delta", 1234, "n1", 1234, "111")
+        b = L.forward_add("delta", 1300, "n1", 1300, "222")
+        self.launch("stop", "--site", "delta", "--job", "111")      # whether or not it is still queued
+        self.assertEqual(L.forwards("delta"), [b])
+        self.launch("stop", "--site", "delta")
+        self.assertEqual(L.forwards("delta"), [])
+
+    def test_launch_attach_shares_a_forward(self):
+        L = J.L
+        attach = ("attach", "--site", "delta", "--job", "111", "--out", "/o", "--check", "--keep")
+        a = L.forward_add("delta", 1240, "n1", 1234, "111")         # a viewer's
+        self.assertIn("already registered", self.launch(*attach))
+        self.assertEqual(L.forwards("delta"), [a])                  # not taken away on exit
+        L.forward_cancel("delta", a)
+        self.launch(*attach)
+        self.assertEqual(L.forwards("delta"), [])                   # its own is
+        with mock.patch.object(L, "_in_use", return_value=True):    # unless a viewer uses it by now
+            self.launch(*attach)
+        self.assertEqual(L.forwards("delta", "111"), ["1234:n1:1234"])
+
     def test_reused_port_and_old_file(self):
         L = J.L
         with open(L.FWD_FILE, "w") as f:
@@ -502,7 +556,8 @@ class WhyEndedTests(unittest.TestCase):
 
         def ssh(alias, cmd, **kw):
             return out if cmd.startswith("tail") else state
-        with mock.patch.object(J.L, "ssh", side_effect=ssh), mock.patch.object(J, "record") as record:
+        with mock.patch.object(J.L, "ssh", side_effect=ssh), mock.patch.object(J, "record") as record, \
+             mock.patch.object(J, "find_job", return_value=None):
             r = J.why_ended(site, job)
             record.assert_not_called()
         return r

@@ -344,7 +344,7 @@ class Viewer:
         self.drops = self.refusals = 0  # failures in a row since then (UI thread)
         self.failed_since_reply = self.last_reply
         self.connection = 0             # counts Reconnects: answers about an older connection are ignored
-        self.asking = False             # a question to the scheduler is out
+        self.asking = None              # the connection a question to the scheduler is out about
         self.asked_at = None            # when the last one was answered
         self.objects_ok = self.ep_ok = False    # that handler has answered on this connection
         self.frames = 0
@@ -608,10 +608,10 @@ class Viewer:
         """Find out what became of the job (jobs.why_ended, on a thread: ssh
         takes seconds) and say it. A job that has ended stops the polling
         at once; one that still runs has lost its forward, or is stuck."""
-        if self.job is None or self.asking:
-            return
-        self.asking = True
         connection = self.connection
+        if self.job is None or self.asking == connection:
+            return
+        self.asking = connection
 
         def run():
             from . import jobs, sites
@@ -623,9 +623,9 @@ class Viewer:
         threading.Thread(target=run, daemon=True).start()
 
     def scheduler_answered(self, connection, ended, text):
-        self.asking, self.asked_at = False, time.monotonic()
-        if connection != self.connection:
+        if connection != self.connection:       # an older question; a newer one may be out
             return
+        self.asking, self.asked_at = None, time.monotonic()
         if ended:
             self.stop_polling("stopped: %s %s" % (self.job_name, text), ask=False)
         elif self.stopped:
@@ -703,6 +703,7 @@ class Viewer:
             if self.job is not None and self.job.site != "local":
                 from . import jobs, sites
                 try:
+                    self.job = jobs.find_job(self.job.id) or self.job       # as it is now
                     self.args.host, self.args.port = jobs.connect(sites.load_site(self.job.site), self.job)
                 except Exception as e:
                     self.msg_q.put((self.connect_failed, "error: %s" % e))

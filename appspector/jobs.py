@@ -380,7 +380,12 @@ def connect(site, job, local_port=None):
     next free port above it is used. A registered forward to this job that
     still works is used as it is, so a second client (the viewer next to a
     Python session, say) does not cut off the first; one that no longer
-    works is replaced on the same local port."""
+    works is replaced on the same local port. A job recorded as ended, by
+    whichever process found out, is refused."""
+    now = find_job(job.id)
+    if now is not None and now.state in TERMINAL:       # the caller's copy may be older
+        job.state = now.state
+        raise L.LaunchError("job %s has ended (%s)" % (job.id, now.state))
     if site.scheduler == "local":
         return "127.0.0.1", job.port
     if not job.node:
@@ -399,7 +404,7 @@ def connect(site, job, local_port=None):
     local_port = local_port or job.port
     while not _port_free(local_port) and local_port < job.port + 100:
         local_port += 1
-    job.forward = L.forward_add(site.ssh, local_port, job.node, job.port)
+    job.forward = L.forward_add(site.ssh, local_port, job.node, job.port, job.id)
     record(job)
     return "127.0.0.1", local_port
 
@@ -483,14 +488,14 @@ def why_ended(site, job):
     its time limit") when it has ended, (False, "is still running") when it
     has not or nobody can say. For failures the last line of the job's
     output is added. Records nothing."""
-    try:
-        state, _ = query_state(site, job)
-    except (L.LaunchError, OSError, subprocess.SubprocessError) as e:
-        return False, "cannot be checked (%s)" % str(e).splitlines()[0]
-    if site.scheduler == "local" and state == "ended":
-        now = find_job(job.id)
-        if now is not None and now.state == "cancelled":        # by the launcher or the shell
-            state = "cancelled"
+    now = find_job(job.id)
+    if now is not None and now.state in TERMINAL:       # the launcher or the shell knows already
+        state = now.state
+    else:
+        try:
+            state, _ = query_state(site, job)
+        except (L.LaunchError, OSError, subprocess.SubprocessError) as e:
+            return False, "cannot be checked (%s)" % str(e).splitlines()[0]
     if state not in TERMINAL:
         if not state:
             return False, "cannot be checked (no answer from %s)" % site.ssh

@@ -148,9 +148,58 @@ class HereTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 self.run_here(*words)
 
+    def test_slurm_does_not_answer(self):
+        run = subprocess.run
+
+        def slow(argv, **kw):
+            if "sbatch" in argv[-1]:
+                raise subprocess.TimeoutExpired(argv, 120)
+            return run(argv, **kw)
+        with mock.patch.object(subprocess, "run", side_effect=slow):
+            r, out = self.run_here("pfield")
+        self.assertEqual(r, 1)
+        self.assertIn("may have been submitted", out)
+
+    def test_state_is_printed_when_it_changes(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            log = here.changes()
+            for text in ("     0s  PENDING", "    10s  PENDING", "    20s  RUNNING cn1", "    30s  RUNNING cn1"):
+                log(text)
+        self.assertEqual(out.getvalue(), "  PENDING\n  RUNNING cn1\n")
+
+    def test_no_ssh_line_runs_nothing_here(self):
+        """Only appspector-run may run cluster commands on this machine."""
+        for line in ("", "ssh =\n", "shh = far\n", "ssh = this machine\n"):
+            self.write("typo.ini", SITE.format(tmp=self.tmp).replace("transport = socks\nssh = me@far.example.org\n", line))
+            site = S.load_site("typo")
+            job = J.Job(id="1", site="typo", program="p", args="", pes=1, port=1, out=self.site, submitted=1.0)
+            ran = []
+            with mock.patch.object(subprocess, "run", side_effect=lambda argv, **kw: ran.append(argv[0]) or mock.Mock(returncode=255, stderr="")):
+                for do in (lambda: J.start(site, J.JobSpec(program="pfield")), lambda: J.stop(site, job),
+                           lambda: L.ssh(site.ssh, "true"), lambda: L.submit(site.ssh, "x")):
+                    with self.assertRaises(L.LaunchError):
+                        do()
+            self.assertEqual(job.state, "submitted")        # not "cancelled"
+            self.assertLessEqual(set(ran), {"ssh"}, line)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "work", "jobs")))
+
+    def test_program_named_with_a_digit(self):
+        self.write("far.ini", SITE.format(tmp=self.tmp) + "2dwave = /w | ./2dwave | --no-perf\n")
+        self.write("laptop.json", "[]")
+        sh = SH.Shell()
+        said = []
+        sh.say = said.append
+        with mock.patch.object(J, "server", side_effect=ccsio.CcsError("off")):
+            sh.onecmd("attach far 7 n1 1234 2dwave")
+            self.assertEqual((J.find_job("7").program, J.find_job("7").key), ("2dwave", ""), said)
+            with mock.patch("sys.stdin", io.StringIO("\n")), redirect_stdout(io.StringIO()):
+                self.assertEqual(SH.main(["attach", "far", "8", "n1", "1234", "2dwave"]), 1)      # recorded, no answer
+        self.assertEqual(J.find_job("8").program, "2dwave")
+
     def test_first_node(self):
         for nodes, first in (("cn1", "cn1"), ("cn[003-004,009]", "cn003"), ("a1,b2", "a1"), ("cn[7]", "cn7"),
-                             ("cn[001-004]-x", "cn001")):
+                             ("nid[0001-0002]-ib", "nid0001-ib"), ("c[1-2]n[01-04],d5", "c1n01"), ("cn[3,5],a1", "cn3")):
             self.assertEqual(L.first_node(nodes), first)
 
 

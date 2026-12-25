@@ -41,13 +41,24 @@ class LaunchError(Exception):
     pass
 
 
+class _Here(str):
+    """The type of HERE; no text read from a site file has it."""
+
+
+HERE = _Here("this machine")        # in place of an ssh alias: appspector.here runs on the cluster itself
+
+
 def ssh(site, cmd, check=True, timeout=120, stdin=None):
-    """Run a shell command on the cluster and return its output. site "" is
-    this machine: appspector.here runs on the cluster itself."""
-    argv = ["ssh", "-o", "BatchMode=yes", site, cmd] if site else ["bash", "-c", cmd]
-    r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, input=stdin)
+    """Run a shell command on the cluster and return its output."""
+    if not site:
+        raise LaunchError("no machine to run commands on: the site file has no 'ssh = HOST' line")
+    argv = ["bash", "-c", cmd] if site is HERE else ["ssh", "-o", "BatchMode=yes", site, cmd]
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, input=stdin)
+    except subprocess.TimeoutExpired:
+        raise LaunchError("no answer within %d s to '%s' on %s" % (timeout, cmd, site))
     if check and r.returncode != 0:
-        raise LaunchError("%s'%s' failed (%d): %s" % ("ssh %s " % site if site else "", cmd, r.returncode,
+        raise LaunchError("%s'%s' failed (%d): %s" % ("" if site is HERE else "ssh %s " % site, cmd, r.returncode,
                                                          r.stderr.strip()[-300:]))
     return r.stdout
 
@@ -61,8 +72,10 @@ def master_open(site):
 def reachable(site):
     """True when non-interactive ssh to the alias works: through an open
     control master (Delta, Duo) or directly with key authentication (Anvil)."""
-    if not site:
+    if site is HERE:
         return True
+    if not site:
+        return False
     if master_open(site):
         return True
     r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", site, "true"],
@@ -185,12 +198,17 @@ def forward_cancel(site, spec):
 def first_node(nodes):
     """The first name in Slurm's node list, where PE 0 runs:
     "cn[003-004,009]" -> "cn003"."""
-    m = re.match(r"([^\[,]+)(?:\[(\w+))?", nodes)
-    return m.group(1) + (m.group(2) or "") if m else nodes
+    first = re.match(r"(?:[^\[,]|\[[^\]]*\])*", nodes).group()      # up to a comma outside brackets
+    return re.sub(r"\[(\w+)[^\]]*\]", r"\1", first)
 
 
 def submit(site, sbatch):
-    out = ssh(site, "sbatch --parsable %s" % sbatch).strip()
+    try:
+        out = ssh(site, "sbatch --parsable %s" % sbatch).strip()
+    except LaunchError as e:
+        if "no answer within" in str(e):
+            raise LaunchError("%s; the job may have been submitted all the same: check with squeue" % e)
+        raise
     job = out.split(";")[0]
     if not job.isdigit():
         raise LaunchError("sbatch returned %r" % out)

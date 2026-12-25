@@ -354,7 +354,7 @@ CCS server, and its ++server-auth key (left out for a job without one). The key 
         try:
             site = S.load_site(words[0])
             rest = words[4:]        # KEY PROGRAM, or one of them: a key is a number
-            key = rest.pop(0) if rest and (len(rest) == 2 or rest[0][0].isdigit()) else ""
+            key = rest.pop(0) if rest and (len(rest) == 2 or rest[0].isdigit()) else ""
             job, note = J.attach(site, *words[1:4], key=key, program=rest[0] if rest else "")
         except (KeyError, ValueError, L.LaunchError) as e:
             self.say("not attached: %s" % hide_key(str(e.args[0] if e.args else e)))
@@ -554,7 +554,7 @@ def attach_one_shot(words):
     """appspector attach SITE JOB NODE PORT [PROGRAM]: the key is asked for, because
     the terminal's shell would keep a command line in its history file."""
     usage = "usage: %s attach SITE JOB NODE PORT [PROGRAM]   (it then asks for the key)" % command_name("appspector", "appspector")
-    if any(w[0].isdigit() for w in words[4:] if w):
+    if any(w.isdigit() or LONG_DIGITS.search(w) for w in words[4:]):
         print("appspector: leave the key off the command line, where the terminal's history keeps it; "
               "it is asked for next time you run this without it", file=sys.stderr)
         return 2

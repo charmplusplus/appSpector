@@ -12,6 +12,7 @@ when this command is interrupted; `scancel JOB` ends it.
 """
 
 import argparse
+import re
 import shlex
 import sys
 import warnings
@@ -23,6 +24,18 @@ from . import sites as S
 
 def attach_line(name, job):
     return " ".join(["attach", name, job.id, job.node, str(job.port)] + ([job.key] if job.key else []) + [job.program])
+
+
+def changes():
+    """A log for wait_until_up that prints the job's state when it changes, not at every look."""
+    last = [None]
+
+    def log(text):
+        state = re.sub(r"^\s*\d+s\s+", "", text)
+        if state != last[0]:
+            print("  " + state, flush=True)
+        last[0] = state
+    return log
 
 
 def main(argv=None):
@@ -48,7 +61,7 @@ def main(argv=None):
     try:
         site = S.load_site(site_file)
         site.name = name
-        site.ssh, site.transport = "", "ssh-forward"            # commands run right here (launch.ssh)
+        site.ssh, site.transport = L.HERE, "ssh-forward"            # commands run right here (launch.ssh)
         if a.qos is not None:
             site.qos = a.qos
         if a.list:
@@ -70,7 +83,7 @@ def main(argv=None):
         if job.state != "up" or J.status(site, job) in J.TERMINAL:
             if job.state in J.TERMINAL:
                 raise L.LaunchError("job %s has ended (%s)" % (job.id, job.state))
-            J.wait_until_up(site, job, wait_secs=a.wait)
+            J.wait_until_up(site, job, wait_secs=a.wait, log=changes())
     except KeyboardInterrupt:
         if job is not None:
             print("\njob %s goes on. Its attach line: appspector-run --show %s\nto end it: scancel %s" % (job.id, job.id, job.id))

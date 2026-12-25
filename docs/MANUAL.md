@@ -1105,5 +1105,5 @@ it is on. Every eval is printed in the job's output.
 - `<work dir>/site.ini`: the site file for `site fetch`.
 - `<work dir>/env.sh`: modules and `CBUILD`, sourced by every batch script
   and by you before building a program.
-- `<work dir>/charm/reconverse-linux-x86_64`: the Charm++ build (`$CBUILD`),
+- `<work dir>/charm/reconverse-linux-x86_64` (on Frontier with `-gcc-gfortran` at the end): the Charm++ build (`$CBUILD`),
   unless `APPSPECTOR_CHARM` pointed at a shared one.

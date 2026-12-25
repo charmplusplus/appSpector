@@ -538,8 +538,8 @@ class AppSpectorGUI:
         with self._stop_lock:
             if job.id in self._stopped_ids:
                 return False
+            J.stop(site, job)               # raises when it could not: then it may be tried again
             self._stopped_ids.add(job.id)
-            J.stop(site, job)
             return True
 
     def _on_launch(self):

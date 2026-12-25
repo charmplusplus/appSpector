@@ -256,6 +256,8 @@ def start(site, spec, log=print):
                             "then attach here: attach %s JOB NODE PORT KEY" % (site.name, site.name, site.name))
     if site.scheduler != "slurm":
         raise L.LaunchError("scheduler '%s' is not supported yet" % site.scheduler)
+    if not site.ssh:
+        raise L.LaunchError("the file of site %s has no 'ssh = HOST' line" % site.name)
     if not L.reachable(site.ssh):
         raise L.LaunchError("cannot ssh to '%s' non-interactively: open a control master with `ssh %s` "
                             "(Duo sites) or set up key authentication, then retry" % (site.ssh, site.ssh))
@@ -653,12 +655,13 @@ def stop(site, job):
         if job.state not in TERMINAL:
             _stop_by_hand(site, job)
         return
-    disconnect(site, job)
     if site.scheduler == "local":
         if _job_alive(job):
             _stop_local(job.pid)
     else:
-        L.ssh(site.ssh, "scancel %s" % job.id, check=False)
+        # scancel complains about a job that has ended: fine. An ssh that fails is not: the job runs on
+        L.ssh(site.ssh, "scancel %s || true" % job.id)
+    disconnect(site, job)
     job.state = "cancelled"
     record(job)
 

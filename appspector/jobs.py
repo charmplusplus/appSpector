@@ -17,8 +17,10 @@ without asking. The handshake authenticates each request; it does not
 encrypt the traffic.
 """
 
+import configparser
 import json
 import os
+import re
 import secrets
 import subprocess
 import time
@@ -26,7 +28,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Optional
 
 from . import launch as L
-from .sites import Site
+from .sites import Site, save_site_text
 
 JOBS_FILE = os.path.expanduser("~/.appspector/jobs.json")
 
@@ -283,14 +285,20 @@ def _start_local(site, spec, log):
 
 # -- waiting and connecting ---------------------------------------------------
 
-def wait_until_up(site, job, wait_secs=21600, log=print):
-    """Poll until the job prints its CCS line; fills node/ip, records, returns job."""
+def wait_until_up(site, job, wait_secs=21600, log=print, output=None):
+    """Poll until the job prints its CCS line; fills node/ip, records, returns
+    job. output, if given, is called with what the job printed since the
+    last poll."""
+    seen = 0
     if site.scheduler == "local":
         t0 = time.time()
         while time.time() - t0 < wait_secs:
             try:
                 with open(job.out) as f:
                     text = f.read()
+                if output and len(text) > seen:
+                    output(text[seen:])
+                    seen = len(text)
                 from ccsio import parse_server_line
                 ip, port = parse_server_line(text)
                 job.ip, job.node, job.port, job.state = ip, "localhost", port, "up"
@@ -305,7 +313,7 @@ def wait_until_up(site, job, wait_secs=21600, log=print):
             time.sleep(0.5)
         raise L.LaunchError("timed out waiting for %s" % job.id)
     try:
-        ip, port, node = L.wait_for_server(site.ssh, job.id, job.out, wait_secs, log=log)
+        ip, port, node = L.wait_for_server(site.ssh, job.id, job.out, wait_secs, log=log, output=output)
     except L.LaunchError as e:
         if "ended before the server came up" in str(e):
             status(site, job)                 # records the scheduler's final word (failed, cancelled, ...)
@@ -391,6 +399,26 @@ def disconnect(site, job):
 
 
 TERMINAL = ("completed", "failed", "cancelled", "timeout", "ended", "node_fail", "out_of_memory")
+
+
+def fetch_site(name, src):
+    """Copy a site file written by cluster/setup.sh, src = SSH_ALIAS:/path,
+    to this computer under a name; returns its path. Nothing is written
+    unless what came back is a site file."""
+    alias, _, path = src.partition(":")
+    if not re.match(r"^[A-Za-z0-9_][\w.-]*$", name) or name == "local":
+        raise ValueError("'%s' cannot be a site name (letters, digits, - and _; not 'local')" % name)
+    if not re.match(r"^[A-Za-z0-9_][\w.@-]*$", alias) or not re.match(r"^[\w./~$+-]+$", path):
+        raise ValueError("need the cluster's ssh name and the path of site.ini there, not '%s'" % src)
+    text = L.ssh(alias, "cat %s" % path)
+    cp = configparser.ConfigParser(interpolation=None)
+    try:
+        cp.read_string(text)
+    except configparser.Error:
+        pass
+    if not cp.has_section("site"):
+        raise ValueError("%s is not a site file (no [site] section)" % src)
+    return save_site_text(name, text)
 
 
 def status(site, job):

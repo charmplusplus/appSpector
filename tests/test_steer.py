@@ -179,7 +179,7 @@ class ShellSteerTests(unittest.TestCase):
         self.connects = []
 
         def connect(site, job, local_port=None):
-            # what jobs.connect does: one forward at a time, recorded in FWD_FILE
+            # what jobs.connect does: a forward per job, recorded in FWD_FILE
             self.connects.append(job.id)
             job.forward = "%d:%s:1304" % (self.srv.port, job.node)
             if site.scheduler != "local":
@@ -199,13 +199,13 @@ class ShellSteerTests(unittest.TestCase):
         J.JOBS_FILE, J.connect, J._port_free, L.FWD_FILE = self.saved
         self.srv.close()
 
-    def set_forward(self, spec):
+    def set_forward(self, *specs):
         with open(L.FWD_FILE, "w") as f:
-            f.write(spec)
+            f.writelines(spec + " site=cl\n" for spec in specs)
 
     def slurm(self):
         from appspector import sites as S
-        site = S.Site(name="cluster", path="", scheduler="slurm")
+        site = S.Site(name="cluster", path="", scheduler="slurm", ssh="cl")
         self.sh._site_of = lambda job: site
         return site
 
@@ -224,61 +224,19 @@ class ShellSteerTests(unittest.TestCase):
         self.assertIn("after keyword", self.out[-1])
         self.assertEqual(self.connects, ["777"])          # one connection, kept
 
-    def test_reuses_an_open_forward(self):
-        """A slurm job whose forward (the viewer's) is listening: steer uses
-        it rather than registering a new forward, which would replace it."""
+    def test_reconnects_when_its_forward_is_gone(self):
+        """The connection is kept while the job's forward is registered,
+        whatever happens to other jobs' forwards."""
         self.slurm()
-        self.job.forward = "%d:cn001:1304" % self.srv.port
-        self.set_forward(self.job.forward)
-        J._port_free = lambda port: port != self.srv.port
-        self.sh.do_steer("set_rate 0.25")
-        self.assertEqual(self.out[-1], "0.25")
-        self.assertEqual(self.connects, [])
-        # no forward in place: connect() makes one
-        self.sh._steer_servers.clear()
-        J._port_free = lambda port: True
+        other = "1999:cn002:1304"
         self.sh.do_steer("status")
         self.assertEqual(self.connects, ["777"])
-
-    def test_forward_of_another_job_not_reused(self):
-        """view A; view B; steer A: A's record still names its old forward,
-        but the registered one (and the busy port) is B's now. steer must
-        connect A afresh, and a server cached for A is dropped once the
-        registered forward has changed."""
-        self.slurm()
-        J._port_free = lambda port: port != self.srv.port      # B's forward listens there
-        self.job.forward = "%d:cn001:1304" % self.srv.port      # left over from 'view A'
-        self.set_forward("%d:cn002:1304" % self.srv.port)       # 'view B' replaced it
-        self.sh.do_steer("status")
-        self.assertEqual(self.connects, ["777"])                # not reused
-        self.assertEqual(L.forward_current(), "%d:cn001:1304" % self.srv.port)
-        self.sh.do_steer("status")
-        self.assertEqual(self.connects, ["777"])                # cached while the forward is A's
-        self.set_forward("%d:cn002:1304" % self.srv.port)       # another 'view B'
-        self.sh.do_steer("status")
-        self.assertEqual(self.connects, ["777", "777"])         # cache dropped, connected again
-        self.assertFalse(self.sh.steer_failed)
-
-    def test_does_not_cut_another_jobs_viewer(self):
-        """steer A would register a forward, replacing the one an open viewer
-        of job B uses: refused, with what to do."""
-        self.slurm()
-        b_forward = "%d:cn002:1304" % self.srv.port
-        self.set_forward(b_forward)
-        self.job.forward = ""
-        viewer = type("P", (), {"poll": lambda self: self.rc, "rc": None,
-                                "appspector_job": "888", "appspector_forward": b_forward})()
-        self.sh.viewers.append(viewer)
-        self.sh.do_steer("status")
-        self.assertEqual(self.connects, [])
-        self.assertTrue(self.out[-1].startswith("steer: job 777 has no port forward"))
-        self.assertIn("job 888", self.out[-1])
-        self.assertIn("view 777 -- --steer", self.out[-1])
-        self.assertTrue(self.sh.steer_failed)
-        self.assertEqual(L.forward_current(), b_forward)        # B's forward untouched
-        viewer.rc = 0                                           # B's viewer closed: go ahead
+        self.set_forward(self.job.forward, other)               # another job is viewed
         self.sh.do_steer("status")
         self.assertEqual(self.connects, ["777"])
+        self.set_forward(other)                                 # ours is gone
+        self.sh.do_steer("status")
+        self.assertEqual(self.connects, ["777", "777"])
         self.assertFalse(self.sh.steer_failed)
 
     def test_wrong_key_and_not_up(self):

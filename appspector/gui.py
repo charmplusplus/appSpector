@@ -619,7 +619,7 @@ class AppSpectorGUI:
         threading.Thread(target=worker, daemon=True).start()
 
     def _viewer_command(self, host, port, job, manifest, jpeg):
-        cmd = [sys.executable, "-m", "appspector.viewer", host, str(port)]
+        cmd = [sys.executable, "-m", "appspector.viewer", host, str(port), "--job", job.id]
         if job.key:
             cmd += ["-k", job.key]
         if jpeg:

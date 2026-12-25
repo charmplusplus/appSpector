@@ -179,7 +179,9 @@ class Server:
             except CcsError as e:
                 if self._authenticated:     # it did before: the job or its forward went away
                     raise CcsNoReply("connection closed before the authentication reply (%s)" % e)
-                raise CcsError("server does not use authentication")
+                if self._answers_without_key():
+                    raise CcsError("server does not use authentication")
+                raise CcsNoReply("no server answers there: the job or its port forward is gone (%s)" % e)
             sock.sendall(P.auth_hash(self.key, s2))
             try:
                 reply = _recv_exactly(sock, P.HASH_LEN + 8)
@@ -192,6 +194,20 @@ class Server:
             self._authenticated = True
         finally:
             sock.close()
+
+    def _answers_without_key(self):
+        """After a close in place of the authentication reply: whether a
+        server is there that answers a plain request. One started without
+        ++server-auth does; a forward whose job is gone accepts the
+        connection and closes it, whatever is sent."""
+        try:
+            sock = self._open()
+            sock.settimeout(min(self.timeout or 5.0, 5.0))
+            sock.sendall(P.pack_header(P.GETINFO_HANDLER, 0, 0))
+            Pending(sock, None, 0).recv()
+            return True
+        except (CcsError, OSError):
+            return False
 
     # -- PE layout --------------------------------------------------------
 

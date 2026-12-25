@@ -41,6 +41,9 @@ typed controls, presets, and live toolbar actions in `--gui`).
    quit
    ```
 
+   Optional: `python3 -m pip install -e .` in the checkout adds the
+   commands `appspector`, `appspector-gui` and `ccsio`.
+
 3. **Launch and watch live** (pick a preset or adjust PEs/parameters, then
    click **Launch & View**; closing the viewer stops the tunnel and cancels
    the Slurm job):
@@ -72,6 +75,17 @@ It replaces the Java client in UIUC-PPL/ccs_tools for appSpector's purposes
 and differs from charmplusplus/PyCCS, which is a ctypes wrapper that needs
 a shared-library Charm++ build on the client machine. ccsio needs no
 Charm++ at all on the laptop.
+
+To use it in a tool of your own, install this repository's package:
+
+```bash
+python3 -m pip install git+https://github.com/charmplusplus/appSpector.git
+```
+
+It has no dependencies. The package also holds `appspector`, but `ccsio`
+never imports it, nor tkinter; Pillow is needed only to decode JPEG images
+and for `to_pil()`. The names in `ccsio.__all__` are the public interface;
+other names in its modules may change.
 
 ```python
 import ccsio
@@ -106,7 +120,7 @@ sd = perf.fetch(s)                               # "CkPerfSumDetail compressed",
                                                  # a job linked -tracemode utilization
 ```
 
-Command line: `python -m ccsio HOST PORT HANDLER [-p PE | -b | -m 1,3]
+Command line: `ccsio` when installed, or `python -m ccsio HOST PORT HANDLER [-p PE | -b | -m 1,3]
 [-d TEXT | -D FILE] [-k KEY] [-x | -o FILE]`, or `python -m ccsio --from-log
 job.out HANDLER ...` to take the address from the job's
 `ccs: Server IP = ..., Server port = ...` line.

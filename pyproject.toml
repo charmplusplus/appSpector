@@ -1,17 +1,43 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]            # the first with SPDX license strings
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "ccsio"
-version = "0.1.0"
-description = "Pure-Python client for CCS, the Converse Client-Server protocol of Charm++ jobs"
-requires-python = ">=3.8"
-license = {text = "Apache-2.0 WITH LLVM-exception"}
+name = "appspector"
+description = "Launch Charm++ jobs and watch them live from a laptop; includes ccsio, a pure-Python CCS client"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "Apache-2.0 WITH LLVM-exception"
 authors = [{name = "Parallel Programming Laboratory, UIUC"}]
+dependencies = []                       # the standard library only; the windows also need tkinter
+dynamic = ["version"]
 
 [project.optional-dependencies]
-image = ["Pillow"]
+jpeg = ["pillow"]                       # --jpeg images, saving images, Image.to_pil()
 
+[project.scripts]
+appspector = "appspector.__main__:main"
+appspector-gui = "appspector.gui:main"
+ccsio = "ccsio.__main__:main"
+
+[project.urls]
+Repository = "https://github.com/charmplusplus/appSpector"
+
+# Two import packages in one distribution: ccsio imports nothing from
+# appspector (tests/test_package.py checks it). appspector.manifests is
+# apps/, of which only the params.json files are installed.
 [tool.setuptools]
-packages = ["ccsio"]
+packages = ["ccsio", "appspector", "appspector.manifests"]
+include-package-data = false
+
+[tool.setuptools.package-dir]
+ccsio = "ccsio"
+appspector = "appspector"
+"appspector.manifests" = "apps"
+
+[tool.setuptools.package-data]
+appspector = ["sites/local.ini"]
+"appspector.manifests" = ["*/params.json"]
+
+[tool.setuptools.dynamic]
+version = {attr = "appspector.__version__"}

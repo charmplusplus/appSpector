@@ -177,10 +177,6 @@ class ViewerSmokeTest(unittest.TestCase):
             srv.close()
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 @unittest.skipUnless(HAVE_TK, "no Tk display")
 class ObjectsPaneTest(unittest.TestCase):
     def test_objects_pane(self):
@@ -602,3 +598,7 @@ class JobGoneTests(unittest.TestCase):
         self.until(lambda: self.v.status.get().startswith("error:"))
         self.assertIn("port forward is gone", self.v.status.get())
         self.assertEqual(self.v.reconnect_button.winfo_manager(), "pack")
+
+
+if __name__ == "__main__":
+    unittest.main()

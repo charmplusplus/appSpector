@@ -40,6 +40,37 @@ python3 -m unittest discover -s tests        # unit tests against a fake CCS ser
 
 Nothing is built on the laptop for cluster work.
 
+### Optional: install with pip
+
+From the checkout, in a virtual environment if you use one:
+
+```
+python3 -m pip install -e .            # or -e '.[jpeg]' to get Pillow as well
+```
+
+This adds three commands that work from any directory:
+
+| Command | The same as |
+|---|---|
+| `appspector` | `python3 -m appspector` (the shell and its one-shot forms) |
+| `appspector-gui` | `python3 -m appspector --gui` |
+| `ccsio` | `python3 -m ccsio` (send one CCS request) |
+
+With `-e` the commands run the code in the checkout, so `git pull` updates
+them; it needs pip 21.3 or newer (`python3 -m pip install --upgrade pip`). Without a checkout, enough for watching cluster jobs:
+
+```
+python3 -m pip install git+https://github.com/charmplusplus/appSpector.git
+```
+
+A copy installed that way carries the parameter forms of the demo programs
+but not the programs themselves, and keeps the logs of local jobs in
+`~/.appspector/runs`. To run the demo programs on the laptop from it, copy
+[local.ini](../appspector/sites/local.ini) to
+`~/.appspector/sites/local.ini` and add `appspector = /path/to/a/checkout`
+under `[site]`. Site files and job records are in `~/.appspector` either
+way.
+
 ### Optional: a local demo
 
 To run Charm++ programs on the laptop itself, build Charm++ beside the

@@ -1,7 +1,8 @@
 """Declarative per-application parameter manifests (params.json).
 
 A Charm++ program may place a ``params.json`` file next to its executable
-(or in ``apps/<program>/params.json`` inside the appSpector repository) to
+(or in ``apps/<program>/params.json`` inside the appSpector repository,
+which an installed copy carries as ``appspector/manifests``) to
 describe its command-line parameters, presets, optional pre-launch preview,
 and live CCS toolbar actions for the Tkinter launcher and viewer.
 
@@ -13,7 +14,8 @@ import json
 import os
 import shlex
 
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.dirname(PACKAGE_DIR)
 
 
 def find_manifest(program_name, program_dir="", extra_dirs=()):
@@ -24,6 +26,7 @@ def find_manifest(program_name, program_dir="", extra_dirs=()):
     if program_name:
         candidates.append(os.path.join(REPO_ROOT, "apps", program_name, "params.json"))
         candidates.append(os.path.join(os.path.dirname(REPO_ROOT), program_name, "params.json"))
+        candidates.append(os.path.join(PACKAGE_DIR, "manifests", program_name, "params.json"))
     for d in extra_dirs:
         if d:
             candidates.append(os.path.join(d, "params.json"))

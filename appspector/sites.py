@@ -44,6 +44,14 @@ from typing import Dict, List
 BUILTIN_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sites")
 USER_DIR = os.path.expanduser("~/.appspector/sites")
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+IN_CHECKOUT = os.path.isfile(os.path.join(REPO_ROOT, "apps", "pfield", "pfield.C"))
+
+
+def default_root():
+    """What {appspector} stands for unless the site file sets it: the git
+    checkout this code runs from, or ~/.appspector for a copy installed with
+    pip, which has no apps/ and must not write logs next to itself."""
+    return REPO_ROOT if IN_CHECKOUT else os.path.expanduser("~/.appspector")
 
 
 @dataclass
@@ -64,7 +72,7 @@ class Site:
     scheduler: str = "local"
     ssh: str = ""
     work: str = ""
-    appspector: str = REPO_ROOT
+    appspector: str = field(default_factory=default_root)
     env: str = "{work}/env.sh"
     account: str = ""
     partition: str = ""

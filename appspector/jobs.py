@@ -28,6 +28,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Optional
 
 from . import launch as L
+from . import sites as S
 from .sites import Site, save_site_text
 
 JOBS_FILE = os.path.expanduser("~/.appspector/jobs.json")
@@ -282,7 +283,13 @@ def _start_local(site, spec, log):
     out = os.path.join(site.work, "%s-%s.out" % (spec.program or "job", stamp))
     exe = command.split()[0]
     if not os.path.exists(os.path.join(directory, exe)):
-        raise L.LaunchError("no %s in %s (built?)" % (exe, directory))
+        hint = "built?"
+        if not S.IN_CHECKOUT and site.appspector == S.default_root() and directory.startswith(site.appspector):
+            mine = os.path.join(S.USER_DIR, site.name + ".ini")
+            hint = "appSpector is installed without its demo programs: %sadd the line 'appspector = " \
+                   "/path/to/a/checkout' under [site] in %s, or name your own program" \
+                   % ("" if site.path == mine else "copy %s to %s, then " % (site.path, mine), mine)
+        raise L.LaunchError("no %s in %s (%s)" % (exe, directory, hint))
     key = ""
     if v["keyfile"]:
         key = new_key()

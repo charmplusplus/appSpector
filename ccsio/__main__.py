@@ -8,13 +8,14 @@ Prints the reply as text (-x: as a hex dump; -o: raw bytes to a file).
 """
 
 import argparse
+import os
 import sys
 
 from . import Server, BROADCAST, CcsError, parse_server_line
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="python -m ccsio", description=__doc__,
+    ap = argparse.ArgumentParser(prog="ccsio" if os.path.basename(sys.argv[0]).startswith("ccsio") else "python -m ccsio", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("host", nargs="?")
     ap.add_argument("port", nargs="?", type=int)

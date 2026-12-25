@@ -67,9 +67,11 @@ implementation:
 `ccsio` has no dependency on the rest of appSpector and uses beyond it:
 CharmArray and charm4py users today drive jobs through the ctypes-based
 PyCCS, which needs a shared-library Charm++ build on the client machine;
-`ccsio` needs nothing. It stays in this repository for now and should
-become its own package (and likely a pure-Python backend inside PyCCS)
-once its API has settled. Keep it free of viewer or launcher imports.
+`ccsio` needs nothing. It is installed today as part of the `appspector`
+package (`pyproject.toml`), so a tool can depend on that and import only
+`ccsio`. It should become a package of its own (and likely a pure-Python
+backend inside PyCCS) once its API has settled. Keep it free of viewer or
+launcher imports; `tests/test_package.py` checks this.
 
 ## Connecting a new program
 

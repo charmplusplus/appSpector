@@ -29,6 +29,7 @@ import subprocess
 import sys
 import threading
 
+from . import command_name
 from . import jobs as J
 from . import launch as L
 from . import sites as S
@@ -422,7 +423,7 @@ those names are the built-in requests."""
 
 def one_shot(argv):
     """Non-interactive forms: run, view, status, stop, jobs, sites."""
-    ap = argparse.ArgumentParser(prog="python3 -m appspector", description=__doc__,
+    ap = argparse.ArgumentParser(prog=command_name("appspector", "appspector"), description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("action", choices=["run", "view", "status", "stop", "jobs", "sites", "script"])
     ap.add_argument("job", nargs="?", help="job id for view/status/stop; 'all' for jobs")
@@ -477,7 +478,7 @@ def one_shot(argv):
 def steer_one_shot(words):
     """python3 -m appspector steer ID [COMMAND...]: one steer command on a recorded job."""
     if not words:
-        print("usage: python3 -m appspector steer JOB_ID [list | NAME ARGS... | eval SOURCE]", file=sys.stderr)
+        print("usage: %s steer JOB_ID [list | NAME ARGS... | eval SOURCE]" % command_name("appspector", "appspector"), file=sys.stderr)
         return 2
     job = J.find_job(words[0])
     if job is None:

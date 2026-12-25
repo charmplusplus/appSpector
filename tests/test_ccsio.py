@@ -410,10 +410,6 @@ class PerfTests(unittest.TestCase):
             srv.close()
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ObjLoadTests(unittest.TestCase):
     @staticmethod
     def snapshot_bytes(pes):
@@ -520,3 +516,7 @@ class ObjLoadTests(unittest.TestCase):
         self.assertAlmostEqual(d.pes[0].utilization(), 0.06)
         self.assertAlmostEqual(d.pes[1].utilization(), 0.06)
         self.assertEqual(sum(len(p.objs) for p in d.pes.values()), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

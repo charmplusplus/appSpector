@@ -35,6 +35,10 @@ The Charm++ handlers the viewer relies on are listed in the manual under
   ccs-server.C), including the authenticated handshake and a check that
   hashlib's SHA-1 equals the hand-written SHA-1 in ccs-auth.C. No Charm++
   needed.
+- `tests/check_package.sh [PYTHON]`: builds the pip package, installs it
+  into temporary virtual environments (a wheel and `-e`) and runs its
+  commands. Run it after changing `pyproject.toml` or adding a module, a
+  built-in site file (also listed in `pyproject.toml`) or an `apps/*/params.json`. Needs the network.
 - `tests/integration_classic.sh`: builds `examples/converse/ccstest/server.C`
   from a classic Charm++ tree, runs it with `++server-port` with and
   without `++server-auth`, and drives it with the `ccsio` command line.

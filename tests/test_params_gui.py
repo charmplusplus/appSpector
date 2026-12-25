@@ -385,6 +385,17 @@ class LauncherGuiTest(unittest.TestCase):
                 root.destroy()
 
 
+    def test_failed_stop_can_be_repeated(self):
+        import threading
+        app = mock.Mock(_stop_lock=threading.Lock(), _stopped_ids=set())
+        job = mock.Mock(id="5")
+        with mock.patch.object(J, "stop", side_effect=[J.L.LaunchError("no route"), None]) as stop:
+            with self.assertRaises(J.L.LaunchError):
+                G.AppSpectorGUI._stop_job_once(app, mock.Mock(), job)
+            self.assertTrue(G.AppSpectorGUI._stop_job_once(app, mock.Mock(), job))
+            self.assertFalse(G.AppSpectorGUI._stop_job_once(app, mock.Mock(), job))
+        self.assertEqual(stop.call_count, 2)
+
     def test_jobs_window(self):
         """Lists live jobs only, attaches without touching this window's own
         job, and stops a job only after asking."""

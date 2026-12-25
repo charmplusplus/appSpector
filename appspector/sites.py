@@ -15,6 +15,7 @@ writes one) and fetched with ``site fetch``.
     env = {work}/env.sh                 ; sourced by every batch script
     account = ALLOC-delta-cpu
     partition = cpu-interactive
+    qos = debug                         ; optional
     cores_per_node = 128
     default_nodes = 1
     default_procs_per_node = 2
@@ -85,6 +86,7 @@ class Site:
     env: str = "{work}/env.sh"
     account: str = ""
     partition: str = ""
+    qos: str = ""         # Slurm quality of service, "" for the default
     cores_per_node: int = 8
     spare_cores_per_proc: int = 0
     default_nodes: int = 1
@@ -146,7 +148,7 @@ def load_site(name_or_path):
     cp.read(path)
     s = Site(name=os.path.basename(path)[:-4], path=path)
     sec = cp["site"] if cp.has_section("site") else {}
-    for key in ("scheduler", "ssh", "work", "appspector", "env", "account", "partition", "walltime", "mem", "launcher",
+    for key in ("scheduler", "ssh", "work", "appspector", "env", "account", "partition", "qos", "walltime", "mem", "launcher",
                 "transport"):
         if key in sec:
             setattr(s, key, sec[key])

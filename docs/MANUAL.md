@@ -169,8 +169,43 @@ to your jobs go through it. Two things are then done in the login window
 instead of from the laptop: submitting and cancelling jobs. The viewer
 works as on other clusters.
 
-Write the site file by hand, for example
-`~/.appspector/sites/mycluster.ini`:
+OLCF Frontier is such a site, and `cluster/setup.sh` knows it. On a
+Frontier login node, once ([Setting up a cluster](#setting-up-a-cluster)):
+
+```
+git clone https://github.com/charmplusplus/appSpector.git
+cd appSpector
+bash cluster/setup.sh frontier <project>
+```
+
+At the end the script prints two commands for the laptop, which copy the
+site file (this asks for a passcode once more). From then on:
+
+1. On the laptop, `python3 -m appspector login frontier` prints an ssh
+   command. Run it in a terminal window, type the passcode, and keep the
+   window open: it is your login to Frontier, and it also carries the
+   viewer's connections.
+2. In that window, start a job:
+
+   ```
+   <work dir>/appspector-run pfield -k 16
+   ```
+
+   It submits the job, waits until its server is up, and prints a line
+   starting with `attach`. Options go before the program: `--pes N`,
+   `--nodes N`, `--ppn N`, `--walltime HH:MM:SS`, `--qos debug` (one job
+   at a time, for short tests), `--no-auth`. `appspector-run --list` names
+   the programs. If you interrupt it with Ctrl-C the job goes on;
+   `appspector-run --show JOB` prints the line again.
+3. In the appSpector shell on the laptop (`python3 -m appspector`), paste
+   the line, then type `view`. The line holds the job's key: do not share
+   it.
+4. To end the job, `scancel JOB` in the login window.
+
+For another such cluster, write a `cluster/<site>.env` like
+`cluster/frontier.env`, with `TRANSPORT=socks`. For a program you start
+yourself, without `appspector-run`, write the site file by hand, for
+example `~/.appspector/sites/mycluster.ini`:
 
 ```
 [site]
@@ -197,11 +232,13 @@ ssh = <user>@login.mycluster.example
 3. In the appSpector shell on the laptop:
 
    ```
-   appspector> attach mycluster JOB_ID NODE PORT KEY
+   appspector> attach mycluster JOB_ID NODE PORT KEY [PROGRAM]
    appspector> view
    ```
 
-`attach` checks that the job answers and takes the key. One login serves
+`attach` checks that the job answers and takes the key. PROGRAM, if given,
+is one of the site file's `[programs]`; its viewer options are then used.
+One login serves
 any number of jobs, also those started later. If the login closes, the
 viewers say so; run the command again and press Reconnect.
 
@@ -223,6 +260,7 @@ git clone https://github.com/charmplusplus/appSpector.git
 cd appSpector
 bash cluster/setup.sh delta <allocation>     # Delta: the X in your Slurm account X-delta-cpu
 bash cluster/setup.sh anvil <allocation>     # Anvil: the Slurm account itself
+bash cluster/setup.sh frontier <project>     # Frontier: see "A cluster that asks for a passcode at every login"
 ```
 
 It takes about 10 minutes. `cluster/<site>.env` holds each cluster's
@@ -347,7 +385,7 @@ appspector> quit                                # the job keeps running; 'stop' 
 | `status [ID]` | refresh and show a job's state |
 | `log [ID]` | the last lines of the job's output |
 | `attach ID` | make a recorded job current, and wait for it if it is not up yet |
-| `attach SITE JOB NODE PORT [KEY]` | record a job that was started by hand on a cluster, and connect to it: its Slurm id, the node and port of its CCS server, and its `++server-auth` key. The key is not kept in the shell's history |
+| `attach SITE JOB NODE PORT [KEY] [PROGRAM]` | record a job that was started by hand on a cluster, and connect to it: its Slurm id, the node and port of its CCS server, and its `++server-auth` key. PROGRAM, one of the site's, supplies the viewer options. The key is not kept in the shell's history |
 | `login [SITE]` | the ssh command that opens a site with `transport = socks` ([A cluster that asks for a passcode at every login](#a-cluster-that-asks-for-a-passcode-at-every-login)) |
 | `view [ID] [-- VIEWER-ARGS]` | open the viewer on the job (registers the port forward first, or shares the one already in place for this job) |
 | `steer [list]`, `steer NAME [ARGS] [K=V]`, `steer eval SOURCE` | call a function a charm4py job exposes (see [Steering a charm4py program](#steering-a-charm4py-program)) |
@@ -1031,6 +1069,7 @@ it is on. Every eval is printed in the job's output.
   | `appspector` | the repository checkout there |
   | `env` | sourced by every batch script (default `{work}/env.sh`) |
   | `account`, `partition` | Slurm account and partition |
+  | `qos` | Slurm quality of service, such as `debug` (default: the cluster's) |
   | `cores_per_node` | cores per node |
   | `spare_cores_per_proc` | extra Slurm cores per process beyond PEs per process (default 0; e.g. 2 on Delta for OS/communication headroom) |
   | `default_nodes`, `default_procs_per_node`, `default_pes` | the defaults for `nodes`, `ppn`, `pes` |
@@ -1066,5 +1105,5 @@ it is on. Every eval is printed in the job's output.
 - `<work dir>/site.ini`: the site file for `site fetch`.
 - `<work dir>/env.sh`: modules and `CBUILD`, sourced by every batch script
   and by you before building a program.
-- `<work dir>/charm/reconverse-linux-x86_64`: the Charm++ build (`$CBUILD`),
+- `<work dir>/charm/reconverse-linux-x86_64` (on Frontier with `-gcc-gfortran` at the end): the Charm++ build (`$CBUILD`),
   unless `APPSPECTOR_CHARM` pointed at a shared one.

@@ -41,11 +41,24 @@ class LaunchError(Exception):
     pass
 
 
-def ssh(site, cmd, check=True, timeout=120):
-    r = subprocess.run(["ssh", "-o", "BatchMode=yes", site, cmd], capture_output=True,
-                       text=True, timeout=timeout)
+class _Here(str):
+    """The type of HERE; no text read from a site file has it."""
+
+
+HERE = _Here("this machine")        # in place of an ssh alias: appspector.here runs on the cluster itself
+
+
+def ssh(site, cmd, check=True, timeout=120, stdin=None):
+    """Run a shell command on the cluster and return its output."""
+    if not site:
+        raise LaunchError("no machine to run commands on: the site file has no 'ssh = HOST' line")
+    argv = ["bash", "-c", cmd] if site is HERE else ["ssh", "-o", "BatchMode=yes", site, cmd]
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, input=stdin)
+    except subprocess.TimeoutExpired:
+        raise LaunchError("no answer within %d s to '%s' on %s" % (timeout, cmd, site))
     if check and r.returncode != 0:
-        raise LaunchError("ssh %s '%s' failed (%d): %s" % (site, cmd, r.returncode,
+        raise LaunchError("%s'%s' failed (%d): %s" % ("" if site is HERE else "ssh %s " % site, cmd, r.returncode,
                                                          r.stderr.strip()[-300:]))
     return r.stdout
 
@@ -59,6 +72,10 @@ def master_open(site):
 def reachable(site):
     """True when non-interactive ssh to the alias works: through an open
     control master (Delta, Duo) or directly with key authentication (Anvil)."""
+    if site is HERE:
+        return True
+    if not site:
+        return False
     if master_open(site):
         return True
     r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", site, "true"],
@@ -178,8 +195,20 @@ def forward_cancel(site, spec):
                     pass
 
 
+def first_node(nodes):
+    """The first name in Slurm's node list, where PE 0 runs:
+    "cn[003-004,009]" -> "cn003"."""
+    first = re.match(r"(?:[^\[,]|\[[^\]]*\])*", nodes).group()      # up to a comma outside brackets
+    return re.sub(r"\[(\w+)[^\]]*\]", r"\1", first)
+
+
 def submit(site, sbatch):
-    out = ssh(site, "sbatch --parsable %s" % sbatch).strip()
+    try:
+        out = ssh(site, "sbatch --parsable %s" % sbatch).strip()
+    except LaunchError as e:
+        if "no answer within" in str(e):
+            raise LaunchError("%s; the job may have been submitted all the same: check with squeue" % e)
+        raise
     job = out.split(";")[0]
     if not job.isdigit():
         raise LaunchError("sbatch returned %r" % out)
@@ -214,7 +243,7 @@ def wait_for_server(site, job, out_path, wait_secs, log=print, output=None):
             seen = len(body)
         try:
             ip, port = parse_server_line(body)
-            node = state.split()[-1] if state else ip
+            node = first_node(state.split()[1]) if len(state.split()) > 1 else ip
             return ip, port, node
         except ValueError:
             pass

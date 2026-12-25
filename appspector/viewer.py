@@ -53,12 +53,13 @@ import colorsys
 
 from ccsio import liveviz, objload, perf, steer
 
-from . import graphpane
+from . import capture, graphpane
 
 PALETTE = ["#4e79a7", "#f28e2b", "#e15759", "#76b7b2", "#59a14f", "#edc948",
            "#b07aa1", "#ff9da7", "#9c755f", "#bab0ac", "#1f77b4", "#aec7e8",
            "#ffbb78", "#98df8a", "#ff9896", "#c5b0d5"]
 GONE_SECONDS = 30.0         # no reply for this long, and connections refused or dropped: the job is gone
+ASK_SECONDS = 5.0           # least time between two questions to the scheduler about the job
 GONE_TRIES = 3              # ... in at least this many requests in a row; also: refusals of our key in a row
 
 PANE_MISSING = {        # why a bottom-pane button is greyed out
@@ -236,7 +237,11 @@ class Viewer:
         _keep_alive.append((root, self))
         self.root = root
         self.args = args
-        root.title("appSpector  %s:%s" % (args.host, args.port))
+        # the record of the job (jobs.Job), when the shell or the launcher started this viewer:
+        # names the window and lets it ask what became of the job
+        self.job = getattr(args, "job", None)
+        self.job_name = "%s %s on %s" % (self.job.program, self.job.id, self.job.site) if self.job else ""
+        root.title("appSpector  %s" % (self.job_name or "%s:%s" % (args.host, args.port)))
         self.status = tk.StringVar(value="connecting to %s:%s ..." % (args.host, args.port))
         self.status_line = StatusLine(self.status)
         self.width, self.height = args.size
@@ -305,6 +310,14 @@ class Viewer:
         foot = ttk.Frame(root)
         foot.pack(fill=tk.X)
         self.reconnect_button = ttk.Button(foot, text="Reconnect", command=self.reconnect)
+        if not args.no_image:
+            self.record_button = ttk.Button(foot, text="Record", command=self.toggle_recording)
+            self.record_button.pack(side=tk.RIGHT, padx=(2, 6), pady=2)
+            self.snapshot_button = ttk.Button(foot, text="Snapshot", command=self.snapshot)
+            self.snapshot_button.pack(side=tk.RIGHT, padx=2, pady=2)
+        self.image = None               # the last liveviz.Image shown
+        self.recorder = None            # capture.Recorder while recording
+        self.saving = []                # threads writing a snapshot or a movie
         ttk.Label(foot, textvariable=self.status, anchor="w").pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         self.photo = None
@@ -330,6 +343,9 @@ class Viewer:
         self.last_reply = time.monotonic()      # set by the workers after each good reply
         self.drops = self.refusals = 0  # failures in a row since then (UI thread)
         self.failed_since_reply = self.last_reply
+        self.connection = 0             # counts Reconnects: answers about an older connection are ignored
+        self.asking = None              # the connection a question to the scheduler is out about
+        self.asked_at = None            # when the last one was answered
         self.objects_ok = self.ep_ok = False    # that handler has answered on this connection
         self.frames = 0
         self.empty_perf = 0
@@ -387,10 +403,7 @@ class Viewer:
                 msg += "; graphs"
             self.msg_q.put((self.status_line.alert, msg))
         except Exception as e:
-            text = "error: %s" % e
-            if "does not use authentication" in text:       # all the client can see is a closed connection
-                text += ", or the job or its port forward is gone"
-            self.msg_q.put((self.connect_failed, text))
+            self.msg_q.put((self.connect_failed, "error: %s" % e))
             return
         if self.steer_calls is not None:
             try:
@@ -584,8 +597,40 @@ class Viewer:
         self.drain_id = self.root.after(50, self.drain)
 
     def connect_failed(self, text):
+        self.stopped = True
+        for p in self.pollers():        # those started before the failure
+            p.stop.set()
         self.status_line.alert(text)
         self.show_reconnect()
+        self.ask_scheduler()
+
+    def ask_scheduler(self):
+        """Find out what became of the job (jobs.why_ended, on a thread: ssh
+        takes seconds) and say it. A job that has ended stops the polling
+        at once; one that still runs has lost its forward, or is stuck."""
+        connection = self.connection
+        if self.job is None or self.asking == connection:
+            return
+        self.asking = connection
+
+        def run():
+            from . import jobs, sites
+            try:
+                ended, text = jobs.why_ended(sites.load_site(self.job.site), self.job)
+            except Exception as e:
+                ended, text = False, "cannot be checked (%s)" % e
+            self.msg_q.put((lambda t: self.scheduler_answered(connection, ended, t), text))
+        threading.Thread(target=run, daemon=True).start()
+
+    def scheduler_answered(self, connection, ended, text):
+        if connection != self.connection:       # an older question; a newer one may be out
+            return
+        self.asking, self.asked_at = None, time.monotonic()
+        if ended:
+            self.stop_polling("stopped: %s %s" % (self.job_name, text), ask=False)
+        elif self.stopped:
+            self.status_line.alert("stopped: no reply, but %s %s%s" % (
+                self.job_name, text, "" if self.job.site == "local" else "; Reconnect also restores its port forward"))
 
     def show_reconnect(self):
         self.reconnect_button.pack(side=tk.RIGHT, padx=6, pady=2)
@@ -616,20 +661,28 @@ class Viewer:
                               % (time.monotonic() - self.last_reply, e))
         else:
             self.status_line.alert(self.describe(what, e))
+            if self.drops >= GONE_TRIES and (self.asked_at is None or time.monotonic() - self.asked_at > ASK_SECONDS):
+                self.ask_scheduler()
 
     def pollers(self):
         return [p for p in (self.image_poller, self.perf_poller, self.graph_poller) if p is not None]
 
-    def stop_polling(self, text):
+    def stop_polling(self, text, ask=True):
         self.stopped = True
         for p in self.pollers():
             p.stop.set()
         self.status_line.alert(text)
         self.show_reconnect()
+        if ask and self.drops:
+            self.ask_scheduler()
 
     def reconnect(self):
-        """The Reconnect button: the same host, port and key again, e.g.
-        after the forward has been restored."""
+        """The Reconnect button: connect again with the same key. For a
+        recorded cluster job this first restores its port forward if that
+        is gone (jobs.connect)."""
+        self.connection += 1
+        self.asked_at = None
+        self.drops = self.refusals = 0
         self.reconnect_button.pack_forget()
         old = self.pollers()
         for p in old:
@@ -647,6 +700,14 @@ class Viewer:
                 p.join()
             self.has_objects, self.objects_ok, self.ep_ok = True, False, False
             self.objload_handler = None
+            if self.job is not None and self.job.site != "local":
+                from . import jobs, sites
+                try:
+                    self.job = jobs.find_job(self.job.id) or self.job       # as it is now
+                    self.args.host, self.args.port = jobs.connect(sites.load_site(self.job.site), self.job)
+                except Exception as e:
+                    self.msg_q.put((self.connect_failed, "error: %s" % e))
+                    return
             self.connect()
         threading.Thread(target=run, daemon=True).start()
 
@@ -662,12 +723,64 @@ class Viewer:
             self.poll_failed("image", r)
             return
         self.frames += 1
+        self.image = r
+        if self.recorder is not None:
+            self.recorder.add(r)
         self.photo = tk_photo_from_image(r, master=self.root)
         self.image_canvas.delete("all")
         self.image_canvas.create_image(0, 0, anchor="nw", image=self.photo)
         self.status_line.routine("frame %d  %dx%d  %.0f ms/request, every %.0f ms%s" % (
             self.frames, r.width, r.height, 1000 * self.image_poller.latency,
-            1000 * self.image_poller.period, self.image_note))
+            1000 * self.image_poller.period, self.image_note) + self.recording_note())
+
+    # -- snapshots and recordings (capture.py) -----------------------------
+
+    def capture_name(self):
+        return "%s-%s" % (self.job.program, self.job.id) if self.job else "appspector-%s" % self.args.port
+
+    def capture_dir(self):
+        return getattr(self.args, "capture_dir", None) or capture.DEFAULT_DIR
+
+    def in_background(self, fn):
+        """fn() on a thread, the text it returns (or its error) to the status line."""
+        def run():
+            try:
+                text = fn()
+            except Exception as e:
+                text = "not saved: %s" % e
+            self.msg_q.put((self.status_line.notice, text))
+        t = threading.Thread(target=run, daemon=True)
+        self.saving = [x for x in self.saving if x.is_alive()] + [t]
+        t.start()
+
+    def snapshot(self):
+        img = self.image
+        if img is None:
+            self.status_line.notice("snapshot: no image yet")
+            return
+        self.in_background(lambda: "snapshot: " + capture.save_snapshot(img, self.capture_dir(), self.capture_name()))
+
+    def toggle_recording(self):
+        if self.recorder is None:
+            try:
+                self.recorder = capture.Recorder(self.capture_dir(), self.capture_name())
+            except OSError as e:
+                self.status_line.notice("cannot record: %s" % e)
+                return
+            self.record_button.configure(text="Stop recording")
+            self.status_line.notice("recording the image pane ...")
+        else:
+            rec, self.recorder = self.recorder, None
+            self.record_button.configure(text="Record")
+            self.status_line.notice("saving %d frames ..." % rec.frames)
+            self.in_background(rec.finish)
+
+    def recording_note(self):
+        if self.recorder is None:
+            return ""
+        if self.recorder.error is not None:
+            return "  RECORDING FAILED: %s" % self.recorder.error
+        return "  recording, %d frames" % self.recorder.frames
 
     def add_perf(self, r):
         if isinstance(r, Exception):
@@ -889,6 +1002,12 @@ class Viewer:
             p.join(timeout=2.0)
         self.root.after_cancel(self.drain_id)     # else Tcl complains about a dead drain at exit
         self.root.destroy()
+        # the window is gone; finish what the user asked to have saved
+        if self.recorder is not None:
+            rec, self.recorder = self.recorder, None
+            print("appspector: " + rec.finish())
+        for t in self.saving:
+            t.join()
 
 
 def pillow_available():
@@ -941,7 +1060,14 @@ def main(argv=None):
     ap.add_argument("--click-hint", default=None, help="short hint label describing what clicking the image does")
     ap.add_argument("--action", action="append", default=[], metavar="LABEL:HANDLER:DATA",
                     help="repeatable live CCS action button shown above the image pane")
+    ap.add_argument("--job", metavar="ID", help="the job's id in appSpector's records: names the window, and lets it "
+                                                "say why the job ended and restore a lost port forward")
+    ap.add_argument("--capture-dir", metavar="DIR", default=capture.DEFAULT_DIR,
+                    help="where Snapshot and Record save (default %(default)s)")
     args = ap.parse_args(argv)
+    if args.job is not None:
+        from .jobs import find_job
+        args.job = find_job(args.job)       # None if there is no such record: no names, no questions
     root = tk.Tk()
     Viewer(root, args)
     root.mainloop()

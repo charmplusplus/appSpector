@@ -2,8 +2,10 @@ import argparse
 import os
 import struct
 import sys
+import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
@@ -596,8 +598,90 @@ class JobGoneTests(unittest.TestCase):
         self.srv.key = None
         self.start()
         self.until(lambda: self.v.status.get().startswith("error:"))
-        self.assertIn("port forward is gone", self.v.status.get())
+        self.assertIn("server does not use authentication", self.v.status.get())
         self.assertEqual(self.v.reconnect_button.winfo_manager(), "pack")
+
+    def recorded_job(self, answer):
+        """start() with a job record, and answer for jobs.why_ended."""
+        from appspector import jobs, sites
+        self.job = jobs.Job(id="7", site="cl", program="pfield", args="", pes=2, port=1234, out="/o",
+                            submitted=1.0, state="up", key=self.KEY)
+        for p in (mock.patch.object(jobs, "why_ended", side_effect=lambda site, job: answer[0]),
+                  mock.patch.object(sites, "load_site", side_effect=lambda name: name)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.start(job=self.job)
+        self.until(lambda: self.v.frames >= 1 and self.v.intervals >= 1)
+
+    def test_says_why_the_job_ended(self):
+        self.V.GONE_SECONDS = 30.0                  # the scheduler's answer ends the wait
+        self.recorded_job([(True, "reached its time limit")])
+        self.assertIn("pfield 7 on cl", self.root.title())
+        self.srv.close()
+        self.until(lambda: self.v.stopped)
+        self.assertEqual(self.v.status.get(), "stopped: pfield 7 on cl reached its time limit")
+        self.quiet()
+
+    def test_reconnect_restores_the_forward(self):
+        from appspector import jobs
+        answer = [(False, "is still running")]
+        self.recorded_job(answer)
+        old, frames = self.srv, self.v.frames
+        old.close()                                 # the forward, not the job
+        self.until(lambda: "is still running" in self.v.status.get())
+        self.assertTrue(self.v.stopped)
+        self.srv = FakeCcsServer(node_sizes=(2,), key=self.P.parse_key(self.KEY))
+        self.srv.handlers = old.handlers
+        with mock.patch.object(jobs, "connect", return_value=("127.0.0.1", self.srv.port)) as connect, \
+             mock.patch.object(jobs, "find_job", return_value=None):
+            self.v.reconnect()
+            self.until(lambda: self.v.frames > frames + 1)
+            connect.assert_called_once_with("cl", self.job)
+        self.assertFalse(self.v.stopped)
+
+    def test_failed_reconnect_asks_again(self):
+        """The first question is still out when Reconnect fails: its late
+        answer is about the old connection, so a new one is asked."""
+        import threading
+        from appspector import jobs
+        self.recorded_job([(False, "unused")])
+        late, asked = threading.Event(), []
+
+        def why(site, job):
+            asked.append(1)
+            if len(asked) == 1:
+                late.wait(10)
+                return False, "is still running"
+            return True, "was cancelled"
+        with mock.patch.object(jobs, "why_ended", side_effect=why), \
+             mock.patch.object(jobs, "find_job", return_value=None), \
+             mock.patch.object(jobs, "connect", side_effect=jobs.L.LaunchError("no forward")):
+            self.srv.close()
+            self.until(lambda: self.v.stopped and asked)
+            self.v.reconnect()
+            self.until(lambda: "was cancelled" in self.v.status.get())
+            late.set()
+            self.spin(0.3)
+            self.assertIn("was cancelled", self.v.status.get())
+        self.assertEqual(len(asked), 2)
+
+    def test_snapshot_and_recording(self):
+        tmp = tempfile.mkdtemp()
+        self.start(capture_dir=tmp, no_perf=True)
+        self.until(lambda: self.v.frames >= 1)
+        self.v.snapshot_button.invoke()
+        self.until(lambda: "snapshot: " in self.v.status.get())
+        with open(self.v.status.get().split("snapshot: ")[1], "rb") as f:
+            self.assertEqual(f.read(8), b"\x89PNG\r\n\x1a\n")
+        with mock.patch.object(self.V.capture, "make_movie", side_effect=self.V.capture.MovieError("no tools")):
+            self.v.record_button.invoke()
+            n = self.v.frames
+            self.until(lambda: self.v.frames >= n + 3)
+            self.assertEqual(str(self.v.record_button.cget("text")), "Stop recording")
+            self.v.record_button.invoke()
+            self.until(lambda: "no movie: no tools" in self.v.status.get())
+        rec, = [d for d in os.listdir(tmp) if os.path.isdir(os.path.join(tmp, d))]
+        self.assertGreaterEqual(len(os.listdir(os.path.join(tmp, rec))), 4)     # 3 frames and their list
 
 
 if __name__ == "__main__":

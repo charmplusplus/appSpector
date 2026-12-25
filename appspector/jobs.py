@@ -374,33 +374,37 @@ def _answers(job, local_port, timeout=10.0):
 
 def connect(site, job, local_port=None):
     """Make the job's CCS port reachable; returns (host, port) for ccsio.
-    The forward's local port is the job's port unless something on this
-    machine already listens there (a local job, another forward), in which
-    case the next free port above it is used. A registered forward to this
-    job that still works is used as it is, so a second client (the viewer
-    next to a Python session, say) does not cut off the first; one that no
-    longer works is replaced on the same local port."""
+    Each job has its own forward, so several can be watched at once. Its
+    local port is the job's port unless something on this machine already
+    listens there (a local job, another job's forward), in which case the
+    next free port above it is used. A registered forward to this job that
+    still works is used as it is, so a second client (the viewer next to a
+    Python session, say) does not cut off the first; one that no longer
+    works is replaced on the same local port. A job recorded as ended, by
+    whichever process found out, is refused."""
+    now = find_job(job.id)
+    if now is not None and now.state in TERMINAL:       # the caller's copy may be older
+        job.state = now.state
+        raise L.LaunchError("job %s has ended (%s)" % (job.id, now.state))
     if site.scheduler == "local":
         return "127.0.0.1", job.port
     if not job.node:
         raise L.LaunchError("job %s is %s and has no node yet; nothing to connect to" % (job.id, job.state))
-    spec = L.forward_current()
-    port, _, target = spec.partition(":")
-    if target == "%s:%d" % (job.node, job.port) and local_port in (None, int(port)):
-        local_port = int(port)
+    spec = L.forward_find(site.ssh, job.node, job.port)
+    if spec and local_port in (None, int(spec.split(":")[0])):
+        local_port = int(spec.split(":")[0])
         if _answers(job, local_port):
             job.forward = spec
             record(job)
             return "127.0.0.1", local_port
-        L.forward_cancel(site.ssh)
+        L.forward_cancel(site.ssh, spec)
         t0 = time.time()
         while not _port_free(local_port) and time.time() - t0 < 2.0:
             time.sleep(0.05)
     local_port = local_port or job.port
     while not _port_free(local_port) and local_port < job.port + 100:
         local_port += 1
-    spec = L.forward_add(site.ssh, local_port, job.node, job.port)
-    job.forward = spec
+    job.forward = L.forward_add(site.ssh, local_port, job.node, job.port, job.id)
     record(job)
     return "127.0.0.1", local_port
 
@@ -414,11 +418,13 @@ def server(site, job, **kw):
 
 
 def disconnect(site, job):
-    """Cancel the job's forward, if it is still the registered one (a later
-    connect for another job has replaced it otherwise, and that one stays)."""
+    """Cancel the job's forward. It stays if another live job uses it: one
+    that got the same node and port after this one ended."""
     if site.scheduler != "local" and job.forward:
-        if L.forward_current() == job.forward:
-            L.forward_cancel(site.ssh)
+        if job.forward in L.forwards(site.ssh) and not any(
+                j.forward == job.forward and j.site == job.site and j.id != job.id and j.state not in TERMINAL
+                for j in load_jobs()):
+            L.forward_cancel(site.ssh, job.forward)
         job.forward = ""
         record(job)
 
@@ -446,23 +452,65 @@ def fetch_site(name, src):
     return save_site_text(name, text)
 
 
-def status(site, job):
-    """Refresh job.state from the scheduler (or the process)."""
+def query_state(site, job):
+    """(state, node) from the scheduler or the process, "" where unknown.
+    Changes nothing, so any process may ask."""
     if site.scheduler == "local":
         alive = _job_alive(job)
-        job.state = job.state if (alive and job.state == "up") else ("running" if alive else "ended")
-    else:
-        text = L.ssh(site.ssh, "squeue -j %s -h -o '%%T %%N' 2>/dev/null; sacct -j %s -n -o State -P 2>/dev/null | head -1"
-                     % (job.id, job.id), check=False).split()
-        if text:
-            st = text[0].lower().split("+")[0]        # "CANCELLED by 123" / "COMPLETED+" -> cancelled / completed
-            if st == "by":
-                st = "cancelled"
-            job.state = "up" if (job.state == "up" and st == "running") else st
-            if len(text) > 1 and st == "running":
-                job.node = text[1]
+        return (job.state if (alive and job.state == "up") else ("running" if alive else "ended")), ""
+    text = L.ssh(site.ssh, "squeue -j %s -h -o '%%T %%N' 2>/dev/null; sacct -j %s -n -o State -P 2>/dev/null | head -1"
+                 % (job.id, job.id), check=False).split()
+    if not text:
+        return "", ""
+    st = text[0].lower().split("+")[0]        # "CANCELLED by 123" / "COMPLETED+" -> cancelled / completed
+    if st == "by":
+        st = "cancelled"
+    return ("up" if (job.state == "up" and st == "running") else st), (text[1] if len(text) > 1 and st == "running" else "")
+
+
+def status(site, job):
+    """Refresh job.state from the scheduler (or the process). The forward of
+    a job that has ended is removed."""
+    state, node = query_state(site, job)
+    job.state, job.node = state or job.state, node or job.node
     record(job)
+    if job.state in TERMINAL:
+        disconnect(site, job)
     return job.state
+
+
+ENDED = {"completed": "finished", "cancelled": "was cancelled", "timeout": "reached its time limit",
+         "out_of_memory": "ran out of memory", "node_fail": "lost its node", "failed": "failed", "ended": "ended"}
+
+
+def why_ended(site, job):
+    """What became of a job whose server stopped answering: (True, "reached
+    its time limit") when it has ended, (False, "is still running") when it
+    has not or nobody can say. For failures the last line of the job's
+    output is added. Records nothing."""
+    now = find_job(job.id)
+    if now is not None and now.state in TERMINAL:       # the launcher or the shell knows already
+        state = now.state
+    else:
+        try:
+            state, _ = query_state(site, job)
+        except (L.LaunchError, OSError, subprocess.SubprocessError) as e:
+            return False, "cannot be checked (%s)" % str(e).splitlines()[0]
+    if state not in TERMINAL:
+        if not state:
+            return False, "cannot be checked (no answer from %s)" % site.ssh
+        return False, "is still %s" % ("running" if state == "up" else state)
+    text = ENDED.get(state, state)
+    if state in ("failed", "ended"):
+        try:
+            lines = [ln.strip() for ln in log_tail(site, job, 40).splitlines() if ln.strip()]
+        except (L.LaunchError, OSError, subprocess.SubprocessError):
+            lines = []
+        if any("oom_kill" in ln or "oom-kill" in ln for ln in lines):
+            text = ENDED["out_of_memory"]
+        elif lines:
+            text += "; its last output: %s" % lines[-1][:160]
+    return True, text
 
 
 def stop(site, job):
@@ -540,11 +588,15 @@ def log_tail(site, job, lines=20):
 
 
 def _started_at(pid):
-    """When a process started (seconds since the epoch), None if unknown."""
+    """When a process started (seconds since the epoch), None if unknown, 0
+    for one that has ended and only waits to be collected by its parent."""
     try:
-        text = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
+        text = subprocess.run(["ps", "-o", "stat=,lstart=", "-p", str(pid)], capture_output=True, text=True,
                               env=dict(os.environ, LC_ALL="C"), timeout=10).stdout
-        return time.mktime(time.strptime(" ".join(text.split()), "%a %b %d %H:%M:%S %Y"))
+        stat, *when = text.split()
+        if stat.startswith("Z"):
+            return 0
+        return time.mktime(time.strptime(" ".join(when), "%a %b %d %H:%M:%S %Y"))
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
 
@@ -556,7 +608,7 @@ def _job_alive(job):
     if not job.pid or not _pid_alive(job.pid):
         return False
     t = _started_at(job.pid)
-    return t is None or t < job.submitted + 10
+    return t is None or 0 < t < job.submitted + 10
 
 
 def _pid_alive(pid):

@@ -18,11 +18,18 @@ This is the Python version of ~/software/recharm/lv-delta.sh.
 """
 
 import argparse
+import contextlib
 import os
 import re
 import subprocess
 import sys
 import time
+from typing import NamedTuple, Optional
+
+try:
+    import fcntl
+except ImportError:         # Windows: no lock
+    fcntl = None
 
 from ccsio import Server, CcsError, parse_server_line
 
@@ -59,26 +66,85 @@ def reachable(site):
     return r.returncode == 0
 
 
-def forward_add(site, local_port, node, remote_port):
-    """Register a port forward: inside the control master when there is one
-    (removed again with -O cancel), otherwise as a background ssh process
-    (killed on cancel). The record in FWD_FILE says which."""
+# FWD_FILE holds one line per registered forward: "LOCAL:NODE:REMOTE
+# site=ALIAS job=ID", plus "pid=N" when a background ssh carries it instead
+# of the control master. (Versions before 2026-12-24 kept a single forward,
+# a line without site=; it matches any alias.)
+
+class Forward(NamedTuple):
+    spec: str                   # "local:node:remote"
+    site: str = ""              # ssh alias
+    job: str = ""               # the job it was made for
+    pid: Optional[int] = None   # its ssh process; 0: could not be found; None: in the master
+
+
+@contextlib.contextmanager
+def _registry():
+    """The registered forwards, a list of Forward to change; written back at
+    the end. Held locked against other appSpector processes, also while ssh
+    adds or removes a forward, so file and ssh agree."""
+    with open(FWD_FILE + ".lock", "w") as lock:
+        if fcntl is not None:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        entries = _read_forwards()
+        before = list(entries)
+        yield entries
+        if entries != before:
+            tmp = FWD_FILE + ".new"
+            with open(tmp, "w") as f:
+                for e in entries:
+                    f.write(" ".join([e.spec] + ["%s=%s" % (k, v) for k, v in
+                                                 (("site", e.site), ("job", e.job), ("pid", e.pid))
+                                                 if v not in ("", None)]) + "\n")
+            os.replace(tmp, FWD_FILE)
+
+
+def _read_forwards():
+    entries = []
+    try:
+        with open(FWD_FILE) as f:
+            for line in f:
+                spec, *rest = line.split() or [""]
+                if spec.count(":") == 2:
+                    opt = dict(w.split("=", 1) for w in rest if "=" in w)
+                    entries.append(Forward(spec, opt.get("site", ""), opt.get("job", ""),
+                                           int(opt["pid"]) if "pid" in opt else None))
+    except OSError:
+        pass
+    return entries
+
+
+def forwards(site, job=None):
+    """The forwards registered through this ssh alias, ["local:node:remote"];
+    with job, only those made for that job."""
+    return [e.spec for e in _read_forwards() if e.site in ("", site) and job in (None, e.job)]
+
+
+def forward_find(site, node, remote_port):
+    """The registered forward to this port of this node, "" if none."""
+    target = "%s:%d" % (node, remote_port)
+    return next((s for s in forwards(site) if s.partition(":")[2] == target), "")
+
+
+def forward_add(site, local_port, node, remote_port, job=""):
+    """Register a port forward beside those already there: inside the
+    control master when there is one (removed again with -O cancel),
+    otherwise as a background ssh process (killed on cancel)."""
     spec = "%d:%s:%d" % (local_port, node, remote_port)
-    forward_cancel(site)
-    if master_open(site):
-        r = subprocess.run(["ssh", "-O", "forward", "-L", spec, site], capture_output=True, text=True)
+    pid = None
+    in_master = master_open(site)
+    with _registry() as entries:
+        if in_master:
+            cmd = ["ssh", "-O", "forward", "-L", spec, site]
+        else:
+            cmd = ["ssh", "-f", "-N", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes", "-L", spec, site]
+        r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
             raise LaunchError("port forward %s failed: %s" % (spec, r.stderr.strip()))
-        record = spec
-    else:
-        r = subprocess.run(["ssh", "-f", "-N", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes",
-                            "-L", spec, site], capture_output=True, text=True)
-        if r.returncode != 0:
-            raise LaunchError("port forward %s failed: %s" % (spec, r.stderr.strip()))
-        pid = _find_forward_pid(spec)
-        record = "%s pid=%d" % (spec, pid)
-    with open(FWD_FILE, "w") as f:
-        f.write(record)
+        if not in_master:
+            pid = _find_forward_pid(spec)
+        # whatever was registered on this local port is gone, or ssh could not have taken it
+        entries[:] = [e for e in entries if e.spec.split(":")[0] != str(local_port)] + [Forward(spec, site, job, pid)]
     return spec
 
 
@@ -88,35 +154,28 @@ def _find_forward_pid(spec):
     return pids[0] if pids else 0
 
 
-def forward_current():
-    """The forward registered now ("local:node:remote"), "" when there is
-    none. One forward at a time: forward_add replaces it, whichever job or
-    site it belonged to."""
-    try:
-        with open(FWD_FILE) as f:
-            return f.read().strip().partition(" ")[0]
-    except OSError:
-        return ""
+def _is_forward(pid, spec):
+    """Whether pid is still the ssh of this forward: it may have died and its
+    number gone to another program."""
+    r = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True)
+    return "ssh -f -N" in r.stdout and "-L %s " % spec in r.stdout
 
 
-def forward_cancel(site):
-    if not os.path.exists(FWD_FILE):
-        return
-    with open(FWD_FILE) as f:
-        record = f.read().strip()
-    os.unlink(FWD_FILE)
-    spec, _, rest = record.partition(" ")
-    if rest.startswith("pid="):
-        pid = int(rest[4:])
-        if pid > 0:
-            try:
-                os.kill(pid, 15)
-            except OSError:
-                pass
-        else:
-            subprocess.run(["pkill", "-f", "ssh -f -N .*-L %s " % spec], capture_output=True)
-    else:
-        subprocess.run(["ssh", "-O", "cancel", "-L", spec, site], capture_output=True, text=True)
+def forward_cancel(site, spec):
+    """Remove one registered forward; the others stay."""
+    with _registry() as entries:
+        mine = [e for e in entries if e.spec == spec and e.site in ("", site)]
+        entries[:] = [e for e in entries if e not in mine]
+        for e in mine:
+            if e.pid is None:
+                subprocess.run(["ssh", "-O", "cancel", "-L", spec, site], capture_output=True, text=True)
+            elif e.pid == 0:
+                subprocess.run(["pkill", "-f", "ssh -f -N .*-L %s " % spec], capture_output=True)
+            elif _is_forward(e.pid, spec):
+                try:
+                    os.kill(e.pid, 15)
+                except OSError:
+                    pass
 
 
 def submit(site, sbatch):
@@ -170,6 +229,20 @@ def wait_for_server(site, job, out_path, wait_secs, log=print, output=None):
     raise LaunchError("timed out after %d s waiting for the server line" % wait_secs)
 
 
+def _serves(spec, key):
+    try:
+        Server("127.0.0.1", int(spec.split(":")[0]), key=key, timeout=10)
+        return True
+    except (CcsError, OSError):
+        return False
+
+
+def _in_use(spec):
+    """Whether the shell or the launcher window recorded this forward for a live job of theirs."""
+    from . import jobs
+    return any(j.forward == spec and j.state not in jobs.TERMINAL for j in jobs.load_jobs())
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python -m appspector.launch", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -199,7 +272,8 @@ def main(argv=None):
         os.execvp("ssh", ["ssh", a.site, "tail -n +1 -f %s" % a.out])
 
     if a.action == "stop":
-        forward_cancel(a.site)
+        for spec in forwards(a.site, a.job):        # without --job, all of this site's
+            forward_cancel(a.site, spec)
         if a.job:
             ssh(a.site, "scancel %s" % a.job, check=False)
         print(ssh(a.site, "squeue -u $USER -h", check=False) or "no jobs queued")
@@ -222,11 +296,19 @@ def main(argv=None):
     elif not (job and out_path):
         ap.error("attach needs --job and --out")
 
+    made = ""               # the forward this run registered, if any
     try:
         ip, port, node = wait_for_server(a.site, job, out_path, a.wait)
         print("server up on %s (%s), port %d" % (node, ip, port))
-        spec = forward_add(a.site, local_port, node, port)
-        print("forward %s registered in the ssh master" % spec)
+        spec = forward_find(a.site, node, port)
+        if spec and a.local_port in (None, int(spec.split(":")[0])) and _serves(spec, a.key):
+            local_port = int(spec.split(":")[0])
+            print("using the forward %s already registered" % spec)
+        else:
+            if spec and a.local_port in (None, int(spec.split(":")[0])):
+                forward_cancel(a.site, spec)        # dead
+            made = forward_add(a.site, local_port, node, port, job)
+            print("forward %s registered" % made)
         if a.check:
             s = Server("127.0.0.1", local_port, key=a.key, timeout=30)
             print("CCS self-check: %d node(s), %d PE(s): %s" % (s.num_nodes, s.num_pes, s.node_sizes))
@@ -239,7 +321,8 @@ def main(argv=None):
         print("appspector: %s" % e, file=sys.stderr)
         return 1
     finally:
-        forward_cancel(a.site)
+        if made and not (a.keep and _in_use(made)):
+            forward_cancel(a.site, made)
         if job and not a.keep:
             ssh(a.site, "scancel %s" % job, check=False)
             print("job %s cancelled" % job)

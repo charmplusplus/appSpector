@@ -120,20 +120,17 @@ class JobsWindow:
             site = S.load_site(job.site)
             if job.state != "up":           # started, but nobody waited for its server
                 J.wait_until_up(site, job, wait_secs=1, log=lambda text: None)
-            before = L.forward_current()
             host, port = J.connect(site, job)
             prog = site.programs.get(job.program)
-            return (host, port, P.find_manifest(job.program, prog.directory if prog else ""),
-                    site.scheduler != "local" and before not in ("", job.forward))
+            return host, port, P.find_manifest(job.program, prog.directory if prog else "")
 
         def done(r, err):
             if err is not None:
                 self.note.set("cannot view %s yet: %s" % (job.id, str(err).splitlines()[0]))
                 return
-            host, port, manifest, replaced = r
+            host, port, manifest = r
             self.app.open_attached_viewer(host, port, job, manifest)
-            self.note.set("viewer opened on %s%s" % (
-                job.id, "; the connection to another job was closed for it" if replaced else ""))
+            self.note.set("viewer opened on %s" % job.id)
         self.work("connecting to %s ..." % job.id, connect, done)
 
     def show_log(self):

@@ -17,7 +17,7 @@ optional local demo in the first of them. The design and the plan are in
 | `ccsio/` | CCS client: `protocol.py` wire format and auth, `client.py` Server, `liveviz.py`, `perf.py` utilization stream, `objload.py` per-object loads |
 | `appspector/shell.py`, `__main__.py` | the command shell and its one-shot forms |
 | `appspector/sites.py`, `jobs.py` | site descriptions, job specs, batch generation, records, connections |
-| `appspector/viewer.py` | the tkinter viewer |
+| `appspector/viewer.py`, `graphpane.py`, `capture.py` | the tkinter viewer, its Graph pane, its snapshots and recordings |
 | `appspector/launch.py` | the ssh, sbatch and port-forward primitives (also a standalone launcher for hand-written batch scripts) |
 | `apps/pfield/` | the demo application (its README explains the model and the CCS handlers) |
 | `tests/` | unit tests, fake CCS server, integration scripts, `remote_check.py`, setup scripts |

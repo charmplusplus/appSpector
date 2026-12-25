@@ -421,9 +421,11 @@ While a job is queued or starting, the Log box shows what it prints.
 launcher window, the shell or a script. For the selected job, **Open
 Viewer** connects to it, **Show Log** copies the last lines of its output
 to the Log box, and **Stop Job ...** cancels it after asking. Closing the
-launcher does not stop a job you only opened from this list. One cluster
-connection is open at a time, so viewing a job on another node closes the
-connection of the job viewed before.
+launcher does not stop a job you only opened from this list. Each job has
+its own viewer window and its own port forward, so several can be open at
+once; the window title names the job. Launching again from the same
+launcher window still stops the job that window launched before; open a
+second launcher to run two.
 
 **Add ...** beside the Site list copies the `site.ini` that
 `cluster/setup.sh` wrote on a cluster, as `site fetch` does in the shell.
@@ -505,6 +507,28 @@ Optional one-way CCS toolbar buttons can be added above the image pane with
 repeated `--action LABEL:HANDLER[:DATA]` flags (for example
 `--action Vorticity:cfdMode:vorticity`). Clicking a button sends `DATA` to
 `HANDLER` on PE 0 and shows the reply on the status line.
+
+### Snapshots and recordings
+
+**Snapshot** saves the image shown as a PNG. **Record** saves every image
+that arrives until you press it again, then makes a movie of them, each
+image shown for as long as it was on the screen. Both save the image pane
+only, at the size the program sent it, without the window or the load
+views, in `~/appspector-captures` (`--capture-dir`); the status line gives
+the file name.
+
+A snapshot needs nothing installed. A movie is an MP4 if `ffmpeg` is on
+your PATH, else an animated GIF if Pillow is installed. With neither, or
+if the viewer is killed while recording, the images stay in a folder;
+install one of them and run
+
+```
+python3 -m appspector.capture <that folder>
+```
+
+A GIF has 256 colors and is larger than an MP4. Resizing the window while
+recording is allowed; those images are fitted to the commonest size.
+Closing the window ends a recording and still saves it.
 
 ### The bottom panes
 
@@ -607,15 +631,17 @@ PEs but no chares, so the bars stay empty.
 | Message | Meaning |
 |---|---|
 | `connected: N PE(s) on M node(s); liveViz color, push; K entry names` | the viewer reached the job; it lists what it found (`; graphs` when there is a Graph pane) |
-| `error: ...` | the first connection failed: wrong host or port, the forward is not up, or a wrong or missing key. The Reconnect button tries again |
+| `error: ...` | the first connection failed: wrong host or port, the forward is not up, or a wrong or missing key. The Reconnect button tries again. `server does not use authentication` means a server is there that was started without `++server-auth`; `no server answers there` means the job or its forward is gone |
 | `frame N  WxH  T ms/request, every P ms` | images are arriving; T is the time the last image request took, P the time from one request to the next (`--image-ms`, or more while requests are slow) |
 | `frame ...  JPEG qQ S KB` | the same with `--jpeg`: quality Q, S KB for the last image |
 | `frame ...  raw (JPEG try K of 3 failed)` | with `--jpeg`, the last JPEG request got no JPEG back, so this frame is raw; a hiccup of the forward, or the start of the case below |
 | `JPEG off: the job's liveViz cannot send JPEG ...` (held a few seconds), then `frame ...  raw (job has no JPEG)` | `--jpeg` was given but three JPEG requests in a row got none: the program's Charm++ has no libjpeg; images are raw |
 | `JPEG off: 3 JPEG requests in a row got no reply within T s ...`, then `frame ...  raw (JPEG timed out)` | `--jpeg` was given but no JPEG image came back in time: a stuck job or forward, or a link much slower for JPEG than for raw images. Start the viewer again to retry `--jpeg` |
 | `frame ...  raw (no Pillow for JPEG)`, after `...; JPEG off: Pillow is not installed, raw images` | `--jpeg` was given but Pillow is not installed on the laptop (`pip install Pillow`) |
-| `image: the job is gone (...)` or `perf: the job is gone (...)` | the connection was refused, closed or lost: the program ended or was stopped, or its forward is down. The viewer keeps trying for 30 seconds |
-| `stopped: the job is gone, no reply for T s (...)` | nothing answered for 30 seconds, so the viewer stopped asking. If the job is still running and only the forward was lost, restore the forward and press Reconnect. A job that is merely slow (requests time out) does not lead here |
+| `image: the job is gone (...)` or `perf: the job is gone (...)` | the connection was refused, closed or lost: the program ended or was stopped, or its forward is down. The viewer keeps trying for 30 seconds and meanwhile asks the scheduler about the job |
+| `stopped: the job is gone, no reply for T s (...)` | nothing answered for 30 seconds, so the viewer stopped asking. If the job is still running and only the forward was lost, press Reconnect. A job that is merely slow (requests time out) does not lead here |
+| `stopped: PROGRAM ID on SITE reached its time limit` (or `ran out of memory`, `was cancelled`, `finished`, `failed; its last output: ...`) | the scheduler, or the process on the laptop, says that the job has ended. Only for viewers opened from the shell or the launcher, which know the job |
+| `stopped: no reply, but PROGRAM ID on SITE is still running; Reconnect also restores its port forward` | the scheduler still has the job, so the forward was lost or the program is stuck |
 | `stopped: another job answers on port N now (...)` | the job ended and another one, with another key, has its port: close this window |
 | `image: ...` or `perf: ...` with another error | a request failed for another reason, shown in full |
 | `'over time' pane off: the program has no CkPerfSumDetail handler (link it with -tracemode utilization; charm4py: call charm4py.appspector.serve())` | the over-time button is greyed out |
@@ -647,6 +673,8 @@ interval and the busiest PE.
 | `--size WxH` | 600x400 | initial image pane size |
 | `--image-ms N` | 200 | shortest image request interval; longer while requests are slow |
 | `--jpeg [Q]` | off (raw) | request JPEG images at quality Q, 1 to 100 (75 if Q is left out); needs Pillow and a Charm++ with libjpeg, else raw images. Put it after `HOST PORT` |
+| `--job ID` | none | the job's id in appSpector's records, given by `view` and the launcher: names the window, lets it say why the job ended, and lets Reconnect restore the forward |
+| `--capture-dir DIR` | `~/appspector-captures` | where Snapshot and Record save |
 | `--perf-ms N` | 1000 | load and utilization request interval |
 | `--fixed-rate` | | keep to `--image-ms` even when image requests are slow |
 | `--pane objects\|ep\|grid` | objects | initial bottom view |
@@ -839,11 +867,8 @@ value. A function that computes for a long time without yielding holds
 PE 0 like any entry method.
 
 From the shell, for the current job (it uses the job's key, and the
-viewer's port forward if one is open). There is one port forward at a
-time, so a `steer` that needs a forward of its own (no viewer of this job
-open) would cut off an open viewer of another job; it refuses then and
-says so: close that viewer first, or steer from a viewer of this job
-(`view ID -- --steer`). Errors start with `steer: `, and the one-shot form
+viewer's port forward if one is open; viewers of other jobs are not
+affected). Errors start with `steer: `, and the one-shot form
 (`python3 -m appspector steer ID ...`) then exits with status 1.
 
 ```
@@ -908,7 +933,8 @@ it is on. Every eval is printed in the job's output.
   view; the status line names it. See
   [What each feature needs from the program](#what-each-feature-needs-from-the-program).
 - **The viewer shows "the job is gone" right after a few frames.** The
-  program finished. Give it enough steps to watch, or a long step count.
+  program finished; the status line says so once the scheduler has
+  answered. Give it enough steps to watch, or a long step count.
 - **Clicks do nothing.** The program has no inject handler; the status
   line says "no reply (job has no pfieldInject handler)". Add one, or name
   yours with `--inject`.
@@ -960,10 +986,11 @@ it is on. Every eval is printed in the job's output.
 - `~/.appspector/jobs.json`: the record of the last 50 jobs (site, job id,
   node, port, state, output file and key), so a later shell can `attach`
   and `view`. It holds the job keys, so it is mode 600.
-- `~/.appspector-forward`: the port forward currently registered. There is
-  one at a time: `view` on the same job shares it (as does a script that
-  calls `jobs.connect`), connecting to another job replaces it, and `stop`
-  on its job removes it.
+- `~/.appspector-forward`: the port forwards now registered, one line per
+  job. `view` on the same job shares its forward (as does a script that
+  calls `jobs.connect`). A forward is removed by `stop`, or when `status`
+  or the Jobs window finds that its job has ended.
+- `~/appspector-captures`: snapshots and recordings.
 - `runs/` in the repository: output (`<program>-<stamp>.out`) and key
   files of jobs on the `local` site.
 

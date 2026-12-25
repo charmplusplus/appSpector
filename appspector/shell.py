@@ -321,44 +321,12 @@ entry in the site file can carry them as a third field so they apply every time.
             self.say(str(e))
             return
         extra_words = shlex.split(extra)
-        cmdline = [sys.executable, "-m", "appspector.viewer", host, str(port)] + shlex.split(job.viewer_args) + extra_words
+        cmdline = [sys.executable, "-m", "appspector.viewer", host, str(port), "--job", job.id] + shlex.split(job.viewer_args) + extra_words
         if job.key and not ({"-k", "--key"} & set(extra_words)):
             cmdline += ["-k", job.key]
         self.say("viewer on %s:%d%s (close its window to come back; the job keeps running)"
                  % (host, port, ", authenticated" if job.key else ""))
-        p = subprocess.Popen(cmdline)
-        # which job and forward it uses: steer must not replace a forward an open viewer needs
-        p.appspector_job, p.appspector_forward = job.id, job.forward if site.scheduler != "local" else ""
-        self.viewers.append(p)
-
-    def _reach(self, site, job):
-        """(host, port) of the job's CCS server for a steer command. The
-        forward registered now is reused when it is this job's (the viewer's,
-        say): registering another would replace it (one forward at a time),
-        cutting an open viewer off. A forward string left on the job's record
-        after a later 'view' of another job replaced it is not reused: that
-        port leads to the other job now. Raises LaunchError instead of
-        replacing a forward an open viewer of another job uses."""
-        if site.scheduler == "local":
-            return J.connect(site, job)
-        current = L.forward_current()
-        if job.forward and current == job.forward:
-            try:
-                local = int(job.forward.split(":")[0])
-            except ValueError:
-                local = 0
-            if local and not J._port_free(local):
-                return "127.0.0.1", local
-        if current:
-            for p in self.viewers:
-                other = getattr(p, "appspector_job", None)
-                if (other and other != job.id and getattr(p, "appspector_forward", "") == current
-                        and p.poll() is None):
-                    raise L.LaunchError(
-                        "job %s has no port forward, and registering one would cut off the open viewer of "
-                        "job %s (one forward at a time). Close that viewer and steer again, or steer from a "
-                        "viewer on this job: close it, then 'view %s -- --steer'." % (job.id, other, job.id))
-        return J.connect(site, job)
+        self.viewers.append(subprocess.Popen(cmdline))
 
     def do_steer(self, arg):
         """steer [list]                 what the current job exposes (a charm4py program using charm4py.steer)
@@ -384,13 +352,13 @@ those names are the built-in requests."""
             return
         site = self._site_of(job)
         server, forward = self._steer_servers.get(job.id, (None, ""))
-        if server is not None and site.scheduler != "local" and forward != L.forward_current():
-            # the forward it went through was replaced (a 'view' of another job): reconnect
+        if server is not None and site.scheduler != "local" and forward not in L.forwards(site.ssh):
+            # the forward it went through is gone: reconnect
             self._steer_servers.pop(job.id, None)
             server = None
         try:
             if server is None:
-                host, port = self._reach(site, job)
+                host, port = J.connect(site, job)
                 server = ccsio.Server(host, port, key=job.key or None)
                 self._steer_servers[job.id] = (server, job.forward if site.scheduler != "local" else "")
             self.say(steer.run_command(server, arg))

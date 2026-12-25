@@ -413,7 +413,7 @@ class LauncherGuiTest(unittest.TestCase):
                 w.tree.selection_set("1")
                 w.view()
                 self._drain_until(root, app, lambda: opened)
-                self.assertEqual(opened[0][3:7], ["127.0.0.1", "1240", "-k", "12" * 16])
+                self.assertEqual(opened[0][3:9], ["127.0.0.1", "1240", "--job", "1", "-k", "12" * 16])
                 self.assertIn("--click-hint", opened[0])
                 self.assertIsNone(app.active_job)
                 self.assertIsNone(app.viewer_proc)

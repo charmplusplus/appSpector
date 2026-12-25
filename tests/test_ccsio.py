@@ -238,10 +238,28 @@ class AuthTests(unittest.TestCase):
     def test_auth_against_plain_server(self):
         plain = FakeCcsServer(node_sizes=(1,))
         try:
-            with self.assertRaises(ccsio.CcsError):
+            with self.assertRaisesRegex(ccsio.CcsError, "^server does not use authentication$"):
                 ccsio.Server("127.0.0.1", plain.port, key=self.KEY, timeout=5)
         finally:
             plain.close()
+
+    def test_first_connection_to_a_dead_forward(self):
+        """Accepts and closes, as ssh does when the job behind it is gone."""
+        import socket
+        import threading
+        with socket.socket() as sk:
+            sk.bind(("127.0.0.1", 0))
+            sk.listen(4)
+
+            def serve():
+                try:
+                    while True:
+                        sk.accept()[0].close()
+                except OSError:
+                    pass
+            threading.Thread(target=serve, daemon=True).start()
+            with self.assertRaisesRegex(ccsio.CcsNoReply, "job or its port forward is gone"):
+                ccsio.Server("127.0.0.1", sk.getsockname()[1], key=self.KEY, timeout=5)
 
 
 class LiveVizTests(unittest.TestCase):
